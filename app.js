@@ -1,0 +1,1209 @@
+/**
+ * app.js — Lógica principal de SIVEN Admin PWA (Android + iPhone + Web).
+ * Conectado directamente al esquema multisucursal de Supabase usado por SIVEN V3.
+ */
+
+const GIROS_ABARROTES = new Set([
+  "Abarrotes",
+  "Carnicería / Cremería / Frutería",
+  "Licorería / Vinatería"
+]);
+
+const GIROS_OTROS = new Set([
+  "Gimnasio",
+  "Restaurante",
+  "Local de Comida",
+  "Papelería",
+  "Refaccionaria / Taller",
+  "Óptica",
+  "Veterinaria / Pet Shop",
+  "Veterinaria / Tienda de Mascotas",
+  "Electrónica / Celulares",
+  "Tienda de Ropa",
+  "Ropa / Calzado / Zapatería",
+  "Estética / Barbería",
+  "Estética / Barbería / Spa",
+  "Lavandería / Tintorería",
+  "Mueblería / Línea Blanca"
+]);
+
+const state = {
+  authMode: "auth",
+  activeTab: "resumen",
+  selectedSucursalId: 0,
+  sucursales: [],
+  ventas: [],
+  cortes: [],
+  inventario: [],
+  clientes: [],
+  empleados: [],
+  traspasos: [],
+  expedientes: [],
+  recetas: [],
+  gymDatos: [],
+  restDatos: [],
+  papDatos: [],
+  girosDatos: [],
+  waConvs: [],
+  liveTimer: null,
+  deferredInstallPrompt: null,
+  scannerStream: null,
+  scannerLoopId: null,
+  activeWaChat: null
+};
+
+// ==================== UTILIDADES ====================
+const $ = (id) => document.getElementById(id);
+
+function esc(txt) {
+  return String(txt == null ? "" : txt)
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;");
+}
+
+function money(val) {
+  const n = Number(val || 0);
+  return "$" + n.toLocaleString("es-MX", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+}
+
+function todayISO() {
+  const d = new Date();
+  const y = d.getFullYear();
+  const m = String(d.getMonth() + 1).padStart(2, "0");
+  const day = String(d.getDate()).padStart(2, "0");
+  return `${y}-${m}-${day}`;
+}
+
+function nowISOFull() {
+  const d = new Date();
+  const hh = String(d.getHours()).padStart(2, "0");
+  const mm = String(d.getMinutes()).padStart(2, "0");
+  const ss = String(d.getSeconds()).padStart(2, "0");
+  return `${todayISO()} ${hh}:${mm}:${ss}`;
+}
+
+function parseDateOnly(txt) {
+  const s = String(txt || "").trim();
+  if (!s) return null;
+  const m1 = s.match(/^(\d{4})[-/](\d{2})[-/](\d{2})/);
+  if (m1) return new Date(Number(m1[1]), Number(m1[2]) - 1, Number(m1[3]));
+  const m2 = s.match(/^(\d{2})\/(\d{2})\/(\d{4})/);
+  if (m2) return new Date(Number(m2[3]), Number(m2[2]) - 1, Number(m2[1]));
+  return null;
+}
+
+function daysUntil(dateObj) {
+  if (!dateObj) return null;
+  const now = new Date();
+  const today = new Date(now.getFullYear(), now.getMonth(), now.getDate());
+  return Math.round((dateObj - today) / 86400000);
+}
+
+function safeJsonParse(raw, fallback) {
+  if (raw && typeof raw === "object") return raw;
+  try {
+    return JSON.parse(raw || "");
+  } catch (_e) {
+    return fallback;
+  }
+}
+
+function toast(msg) {
+  const el = $("toast");
+  el.textContent = msg;
+  el.classList.remove("hidden");
+  clearTimeout(el._t);
+  el._t = setTimeout(() => el.classList.add("hidden"), 3000);
+}
+
+function sucursalMap() {
+  const map = {};
+  for (const s of state.sucursales) {
+    map[Number(s.id)] = s;
+  }
+  return map;
+}
+
+function sucursalName(sid) {
+  const s = sucursalMap()[Number(sid)];
+  return s ? s.nombre : `Sucursal #${sid}`;
+}
+
+function sucursalGiro(sid) {
+  const s = sucursalMap()[Number(sid)];
+  return (s && s.tipo_pagina) || "Página Base";
+}
+
+function clasificarCaducidad(datosExtendidos) {
+  const ext = safeJsonParse(datosExtendidos, {});
+  const fechaStr = String(ext.fecha_caducidad || ext.caducidad || "").trim();
+  const lote = String(ext.lote_actual || ext.lote || "—").trim() || "—";
+  const dt = parseDateOnly(fechaStr);
+  if (!dt) return { estatus: "SIN_FECHA", dias: null, fecha: "—", lote };
+  const dias = daysUntil(dt);
+  let estatus = "VIGENTE";
+  if (dias < 0) estatus = "CADUCADO";
+  else if (dias <= 30) estatus = "PROX_30";
+  else if (dias <= 90) estatus = "PROX_90";
+  return { estatus, dias, fecha: fechaStr, lote };
+}
+
+// ==================== PWA INSTALL & SERVICE WORKER ====================
+function initPWA() {
+  if ("serviceWorker" in navigator) {
+    navigator.serviceWorker.register("./sw.js").catch(() => {});
+  }
+
+  const isStandalone = window.matchMedia("(display-mode: standalone)").matches || window.navigator.standalone === true;
+  if (isStandalone) return;
+
+  const isIOS = /iphone|ipad|ipod/i.test(navigator.userAgent);
+  window.addEventListener("beforeinstallprompt", (e) => {
+    e.preventDefault();
+    state.deferredInstallPrompt = e;
+    $("install-banner-text").textContent = "📲 Instala SIVEN Admin como App en tu Android (acceso directo en pantalla).";
+    $("btn-install-pwa").classList.remove("hidden");
+    $("install-banner").classList.remove("hidden");
+  });
+
+  if (isIOS && !localStorage.getItem("siven_ios_banner_closed")) {
+    $("install-banner-text").innerHTML = "📲 En iPhone: toca <b>Compartir (⬆)</b> en Safari y elige <b>Agregar a pantalla de inicio</b>.";
+    $("install-banner").classList.remove("hidden");
+  }
+
+  $("btn-install-pwa").addEventListener("click", async () => {
+    if (!state.deferredInstallPrompt) return;
+    state.deferredInstallPrompt.prompt();
+    await state.deferredInstallPrompt.userChoice;
+    state.deferredInstallPrompt = null;
+    $("install-banner").classList.add("hidden");
+  });
+
+  $("btn-dismiss-install").addEventListener("click", () => {
+    localStorage.setItem("siven_ios_banner_closed", "1");
+    $("install-banner").classList.add("hidden");
+  });
+}
+
+// ==================== LOGIN Y SESIÓN ====================
+function setAuthMode(mode) {
+  state.authMode = mode;
+  $("btn-mode-auth").classList.toggle("active", mode === "auth");
+  $("btn-mode-anon").classList.toggle("active", mode === "anon");
+  $("auth-credentials-box").classList.toggle("hidden", mode !== "auth");
+  $("inp-email").required = mode === "auth";
+  $("inp-password").required = mode === "auth";
+  $("login-hint").innerHTML =
+    mode === "auth"
+      ? "Usa tu correo y contraseña creados en <b>Supabase → Authentication → Users</b>. Nunca ingreses tu contraseña de PostgreSQL ni la clave <code>service_role</code>."
+      : "Modo rápido para pruebas iniciales antes de activar RLS. En producción te recomendamos activar <code>supabase_seguridad_pwa.sql</code> y usar <b>Login Seguro</b>.";
+}
+
+function showLoginScreen() {
+  $("app-shell").classList.add("hidden");
+  $("login-screen").classList.remove("hidden");
+  $("inp-sb-url").value = window.sivenClient.url || "";
+  $("inp-sb-key").value = window.sivenClient.anonKey || "";
+  $("inp-email").value = window.sivenClient.authMode === "auth" ? (window.sivenClient.userEmail || "") : "";
+  setAuthMode(window.sivenClient.authMode || "auth");
+}
+
+function showAppShell() {
+  $("login-screen").classList.add("hidden");
+  $("app-shell").classList.remove("hidden");
+  $("hdr-user-sub").textContent = window.sivenClient.userEmail || "Administrador";
+  setPeriodDays(0, false);
+  refreshAllData();
+}
+
+// ==================== CONSULTA A SUPABASE ====================
+async function safeSelect(table, query) {
+  try {
+    const res = await window.sivenClient.select(table, query);
+    return Array.isArray(res) ? res : [];
+  } catch (_e) {
+    return [];
+  }
+}
+
+async function refreshAllData() {
+  const statusEl = $("lbl-sync-status");
+  statusEl.textContent = "⏳ Sincronizando con Supabase...";
+
+  const sid = Number($("sel-sucursal").value || 0);
+  state.selectedSucursalId = sid;
+  const sucFilter = sid > 0 ? `&sucursal_id=eq.${sid}` : "";
+
+  try {
+    const [sucs, ventas, cortes, inv, cli, emps, trasps, waConvs] = await Promise.all([
+      window.sivenClient.select("sucursales", "select=*&order=id.asc"),
+      safeSelect("ventas_sucursales", `select=*&order=id.desc&limit=1500${sucFilter}`),
+      safeSelect("cortes_movimientos_sucursales", `select=*&order=id.desc&limit=400${sucFilter}`),
+      safeSelect("inventario_sucursales", `select=id,sucursal_id,codigo_barras,clave_alterna,nombre,es_servicio,es_granel,requiere_receta,categoria,departamento,precio_compra,precio_venta,existencia,stock_minimo,stock_maximo,localizacion,eliminado,datos_extendidos&eliminado=eq.false&order=nombre.asc&limit=4000${sucFilter}`),
+      safeSelect("clientes_sucursales", `select=*&eliminado=eq.false&order=nombre.asc&limit=1000${sucFilter}`),
+      safeSelect("usuarios_sucursales", `select=*&eliminado=eq.false&order=sucursal_id.asc,usuario.asc${sucFilter}`),
+      safeSelect("traspasos_documentos", "select=*&order=id.desc&limit=200"),
+      safeSelect("whatsapp_conversaciones", `select=*&order=ultimo_mensaje_ts.desc&limit=150${sucFilter}`)
+    ]);
+
+    state.sucursales = Array.isArray(sucs) ? sucs : [];
+    state.ventas = ventas;
+    state.cortes = cortes;
+    state.inventario = inv;
+    state.clientes = cli;
+    state.empleados = emps;
+    state.traspasos = trasps;
+    state.waConvs = waConvs;
+
+    populateBranchSelectors();
+    const vis = applyDynamicGiroTabs();
+
+    // Cargar tablas de giros específicos únicamente si el giro está presente (ahorra ancho de banda)
+    const extraPromises = [];
+    if (vis.mostrarFarmacia) {
+      extraPromises.push(
+        safeSelect("expedientes_farmacia_nube", `select=*&eliminado=eq.false&limit=500${sucFilter}`).then((r) => { state.expedientes = r; }),
+        safeSelect("recetas_farmacia_nube", `select=*&eliminado=eq.false&order=id.desc&limit=500${sucFilter}`).then((r) => { state.recetas = r; })
+      );
+    } else {
+      state.expedientes = [];
+      state.recetas = [];
+    }
+
+    if (vis.mostrarOtros) {
+      extraPromises.push(
+        safeSelect("gimnasio_datos_nube", `select=*&eliminado=eq.false&limit=400${sucFilter}`).then((r) => { state.gymDatos = r; }),
+        safeSelect("restaurante_datos_nube", `select=*&eliminado=eq.false&limit=400${sucFilter}`).then((r) => { state.restDatos = r; }),
+        safeSelect("papeleria_datos_nube", `select=*&eliminado=eq.false&limit=400${sucFilter}`).then((r) => { state.papDatos = r; }),
+        safeSelect("giros_datos_nube", `select=*&eliminado=eq.false&limit=400${sucFilter}`).then((r) => { state.girosDatos = r; })
+      );
+    }
+    if (extraPromises.length) await Promise.all(extraPromises);
+
+    renderEverything();
+    statusEl.textContent = `🟢 En línea · Actualizado ${new Date().toLocaleTimeString("es-MX")} · ${state.sucursales.length} sucursal(es)`;
+  } catch (err) {
+    statusEl.textContent = `⚠ Error: ${err.message}`;
+    toast(`Error al consultar Supabase: ${err.message}`);
+  }
+}
+
+function populateBranchSelectors() {
+  const sel = $("sel-sucursal");
+  const prev = Number(sel.value || 0);
+  sel.innerHTML = `<option value="0">🌐 Todas las Sucursales (Consolidado)</option>`;
+  for (const s of state.sucursales) {
+    const opt = document.createElement("option");
+    opt.value = String(s.id);
+    opt.textContent = `${s.id} - ${s.nombre} [${s.tipo_pagina || "Página Base"}]`;
+    sel.appendChild(opt);
+  }
+  sel.value = state.sucursales.some((s) => Number(s.id) === prev) ? String(prev) : "0";
+  state.selectedSucursalId = Number(sel.value || 0);
+
+  // Selector de sucursal en modal de Nuevo Empleado
+  const neSuc = $("ne-sucursal");
+  neSuc.innerHTML = "";
+  for (const s of state.sucursales) {
+    const opt = document.createElement("option");
+    opt.value = String(s.id);
+    opt.textContent = `${s.id} - ${s.nombre}`;
+    neSuc.appendChild(opt);
+  }
+}
+
+function applyDynamicGiroTabs() {
+  const sid = state.selectedSucursalId;
+  const sucs = sid > 0 ? state.sucursales.filter((s) => Number(s.id) === sid) : state.sucursales;
+  const giros = new Set(sucs.map((s) => s.tipo_pagina || "Página Base"));
+
+  const mostrarFarmacia = giros.has("Farmacia");
+  const mostrarAbarrotes = Array.from(giros).some((g) => GIROS_ABARROTES.has(g));
+  const mostrarOtros = Array.from(giros).some((g) => GIROS_OTROS.has(g));
+
+  $("chip-resumen").textContent = sid > 0 ? "📊 Resumen Sucursal" : "📊 Resumen & Ranking";
+  $("chip-farmacia").classList.toggle("hidden", !mostrarFarmacia);
+  $("chip-abarrotes").classList.toggle("hidden", !mostrarAbarrotes);
+  $("chip-otros").classList.toggle("hidden", !mostrarOtros);
+  $("lbl-active-giros").textContent = giros.size ? `Giro(s): ${Array.from(giros).join(", ")}` : "";
+
+  // Si la pestaña activa quedó oculta, volver a Resumen
+  const activeChip = document.querySelector(`.tab-chip[data-tab="${state.activeTab}"]`);
+  if (activeChip && activeChip.classList.contains("hidden")) {
+    switchTab("resumen");
+  }
+  return { mostrarFarmacia, mostrarAbarrotes, mostrarOtros, giros };
+}
+
+// ==================== CÁLCULOS Y RENDER ====================
+function getFilteredVentas() {
+  const dIni = parseDateOnly($("inp-fecha-ini").value);
+  const dFin = parseDateOnly($("inp-fecha-fin").value);
+  return state.ventas.filter((v) => {
+    const dv = parseDateOnly(v.fecha);
+    if (!dv) return true;
+    if (dIni && dv < dIni) return false;
+    if (dFin && dv > dFin) return false;
+    return true;
+  });
+}
+
+function renderEverything() {
+  renderKpisAndRanking();
+  renderResumenDetalle();
+  renderInventario();
+  renderFarmacia();
+  renderAbarrotes();
+  renderClientes();
+  renderEquipo();
+  renderTraspasosYRebalanceo();
+  renderOtrosGiros();
+  renderWhatsApp();
+}
+
+function renderKpisAndRanking() {
+  const ventasFil = getFilteredVentas();
+  const stats = {};
+  for (const s of state.sucursales) {
+    if (state.selectedSucursalId > 0 && Number(s.id) !== state.selectedSucursalId) continue;
+    stats[Number(s.id)] = {
+      id: Number(s.id),
+      nombre: s.nombre,
+      giro: s.tipo_pagina || "Página Base",
+      ventas: 0,
+      costo: 0,
+      utilidad: 0,
+      tickets: 0,
+      stockBajo: 0
+    };
+  }
+
+  let totVentas = 0, totCosto = 0, totTickets = 0;
+  for (const v of ventasFil) {
+    const m = Number(v.total || 0);
+    const c = Number(v.costo_total || 0);
+    totVentas += m;
+    totCosto += c;
+    totTickets += 1;
+    const st = stats[Number(v.sucursal_id)];
+    if (st) {
+      st.ventas += m;
+      st.costo += c;
+      st.utilidad = st.ventas - st.costo;
+      st.tickets += 1;
+    }
+  }
+
+  let valVenta = 0, valCosto = 0, totStockBajo = 0, totCad = 0, totProx30 = 0;
+  for (const it of state.inventario) {
+    const ex = Math.max(0, Number(it.existencia || 0));
+    const pc = Number(it.precio_compra || 0);
+    const pv = Number(it.precio_venta || 0);
+    const smin = Math.max(1, Number(it.stock_minimo || 5));
+    valVenta += ex * pv;
+    valCosto += ex * pc;
+    if (!it.es_servicio && Number(it.existencia || 0) <= smin) {
+      totStockBajo += 1;
+      const st = stats[Number(it.sucursal_id)];
+      if (st) st.stockBajo += 1;
+    }
+    const cad = clasificarCaducidad(it.datos_extendidos);
+    if (cad.estatus === "CADUCADO") totCad += 1;
+    else if (cad.estatus === "PROX_30") totProx30 += 1;
+  }
+
+  const utilidad = totVentas - totCosto;
+  const margen = totVentas > 0 ? ((utilidad / totVentas) * 100).toFixed(1) : "0.0";
+  const prom = totTickets > 0 ? totVentas / totTickets : 0;
+  const activas = state.sucursales.filter((s) => s.activa !== false).length;
+
+  $("kpi-ventas").textContent = money(totVentas);
+  $("kpi-costo").textContent = `Costo: ${money(totCosto)}`;
+  $("kpi-utilidad").textContent = money(utilidad);
+  $("kpi-margen").textContent = `Margen: ${margen}%`;
+  $("kpi-tickets").textContent = totTickets.toLocaleString("es-MX");
+  $("kpi-prom").textContent = `Prom: ${money(prom)}`;
+  $("kpi-inv-venta").textContent = money(valVenta);
+  $("kpi-inv-costo").textContent = `Costo: ${money(valCosto)}`;
+  $("kpi-alertas").textContent = `${totStockBajo} / ${totCad}`;
+  $("kpi-prox30").textContent = `Próx. 30d: ${totProx30}`;
+  $("kpi-sucursales").textContent = `${activas} / ${state.sucursales.length}`;
+
+  const ranking = Object.values(stats).sort((a, b) => b.ventas - a.ventas);
+  const tbody = $("tbody-ranking");
+  if (!ranking.length) {
+    tbody.innerHTML = `<tr><td colspan="7" class="empty-state">No hay sucursales registradas en Supabase.</td></tr>`;
+    return;
+  }
+  tbody.innerHTML = ranking
+    .map((r) => {
+      const mg = r.ventas > 0 ? ((r.utilidad / r.ventas) * 100).toFixed(1) : "0.0";
+      return `<tr class="clickable" data-branch-pick="${r.id}">
+        <td><b>${esc(r.nombre)}</b></td>
+        <td><span class="badge badge-navy">${esc(r.giro)}</span></td>
+        <td class="num"><b>${money(r.ventas)}</b></td>
+        <td class="num">${money(r.utilidad)}</td>
+        <td class="num">${mg}%</td>
+        <td class="num">${r.tickets}</td>
+        <td class="num">${r.stockBajo > 0 ? `<span class="badge badge-danger">${r.stockBajo}</span>` : "0"}</td>
+      </tr>`;
+    })
+    .join("");
+
+  tbody.querySelectorAll("tr[data-branch-pick]").forEach((tr) => {
+    tr.addEventListener("click", () => {
+      $("sel-sucursal").value = tr.dataset.branchPick;
+      refreshAllData();
+    });
+  });
+}
+
+function renderResumenDetalle() {
+  const modo = $("sel-resumen-detalle").value;
+  const thead = $("thead-resumen-det");
+  const tbody = $("tbody-resumen-det");
+
+  if (modo === "ventas") {
+    const lista = getFilteredVentas().slice(0, 120);
+    thead.innerHTML = `<tr><th>Sucursal</th><th>Folio</th><th>Fecha</th><th>Vendedor</th><th>Artículos</th><th class="num">Total</th></tr>`;
+    if (!lista.length) {
+      tbody.innerHTML = `<tr><td colspan="6" class="empty-state">Sin ventas en el periodo seleccionado.</td></tr>`;
+      return;
+    }
+    tbody.innerHTML = lista
+      .map(
+        (v) => `<tr>
+          <td>${esc(sucursalName(v.sucursal_id))}</td>
+          <td>#${esc(v.folio_local)}</td>
+          <td>${esc(v.fecha)}</td>
+          <td>${esc(v.vendedor || "—")}</td>
+          <td>${esc((v.resumen_articulos || "").slice(0, 60))}</td>
+          <td class="num"><b>${money(v.total)}</b></td>
+        </tr>`
+      )
+      .join("");
+  } else {
+    const lista = state.cortes.slice(0, 120);
+    thead.innerHTML = `<tr><th>Sucursal</th><th>Folio</th><th>Tipo</th><th>Fecha</th><th>Usuario</th><th>Concepto</th><th class="num">Monto</th></tr>`;
+    if (!lista.length) {
+      tbody.innerHTML = `<tr><td colspan="7" class="empty-state">Sin cortes ni movimientos de caja en nube.</td></tr>`;
+      return;
+    }
+    tbody.innerHTML = lista
+      .map(
+        (c) => `<tr>
+          <td>${esc(sucursalName(c.sucursal_id))}</td>
+          <td>${esc(c.folio)}</td>
+          <td><span class="badge ${c.tipo_registro === "CORTE" ? "badge-ok" : "badge-navy"}">${esc(c.tipo_registro)}</span></td>
+          <td>${esc(c.fecha)}</td>
+          <td>${esc(c.usuario || "—")}</td>
+          <td>${esc(c.concepto || "")}</td>
+          <td class="num"><b>${money(c.monto)}</b></td>
+        </tr>`
+      )
+      .join("");
+  }
+}
+
+function renderInventario() {
+  const q = $("inp-busq-inv").value.trim().toLowerCase();
+  const f = $("sel-filtro-inv").value;
+  const rows = state.inventario.filter((it) => {
+    const ex = Number(it.existencia || 0);
+    const smin = Math.max(1, Number(it.stock_minimo || 5));
+    if (f === "BAJO" && (it.es_servicio || ex > smin)) return false;
+    if (f === "AGOTADO" && (it.es_servicio || ex > 0)) return false;
+    if (q) {
+      const hay = `${it.codigo_barras || ""} ${it.clave_alterna || ""} ${it.nombre || ""} ${it.localizacion || ""} ${it.categoria || ""}`.toLowerCase();
+      if (!hay.includes(q)) return false;
+    }
+    return true;
+  });
+
+  const tbody = $("tbody-inv");
+  if (!rows.length) {
+    tbody.innerHTML = `<tr><td colspan="8" class="empty-state">No se encontraron productos con ese filtro.</td></tr>`;
+    return;
+  }
+
+  tbody.innerHTML = rows
+    .slice(0, 200)
+    .map((it) => {
+      const ex = Number(it.existencia || 0);
+      const smin = Math.max(1, Number(it.stock_minimo || 5));
+      const badgeCls = it.es_servicio ? "badge-navy" : ex <= 0 ? "badge-danger" : ex <= smin ? "badge-warn" : "badge-ok";
+      return `<tr>
+        <td>${esc(sucursalName(it.sucursal_id))}</td>
+        <td><code>${esc(it.codigo_barras)}</code></td>
+        <td><b>${esc(it.nombre)}</b></td>
+        <td>${esc(it.localizacion || "—")}</td>
+        <td class="num"><span class="badge ${badgeCls}">${it.es_servicio ? "SRV" : ex}</span></td>
+        <td class="num">${money(it.precio_compra)}</td>
+        <td class="num"><b>${money(it.precio_venta)}</b></td>
+        <td><button type="button" class="btn btn-soft btn-sm" data-edit-prod="${it.id}">✏ Editar</button></td>
+      </tr>`;
+    })
+    .join("");
+
+  tbody.querySelectorAll("button[data-edit-prod]").forEach((btn) => {
+    btn.addEventListener("click", () => openEditProductModal(Number(btn.dataset.editProd)));
+  });
+}
+
+function renderFarmacia() {
+  const vista = $("sel-farm-vista").value;
+  const q = $("inp-busq-farm").value.trim().toLowerCase();
+  const thead = $("thead-farm");
+  const tbody = $("tbody-farm");
+  const itemsFarm = state.inventario.filter((it) => sucursalGiro(it.sucursal_id) === "Farmacia");
+
+  if (vista === "vigencias") {
+    thead.innerHTML = `<tr><th>Sucursal</th><th>Estante</th><th>Medicamento</th><th>Lote</th><th>Caducidad</th><th class="num">Días</th><th>Estatus</th></tr>`;
+    const rows = itemsFarm
+      .map((it) => ({ it, cad: clasificarCaducidad(it.datos_extendidos) }))
+      .filter((x) => x.cad.estatus !== "SIN_FECHA")
+      .filter((x) => !q || `${x.it.nombre} ${x.it.localizacion} ${x.cad.lote}`.toLowerCase().includes(q))
+      .sort((a, b) => a.cad.dias - b.cad.dias);
+
+    tbody.innerHTML = rows.length
+      ? rows.map(({ it, cad }) => {
+          const b = cad.estatus === "CADUCADO" ? "badge-danger" : cad.estatus === "PROX_30" ? "badge-warn" : "badge-ok";
+          return `<tr>
+            <td>${esc(sucursalName(it.sucursal_id))}</td>
+            <td>${esc(it.localizacion || "—")}</td>
+            <td><b>${esc(it.nombre)}</b></td>
+            <td>${esc(cad.lote)}</td>
+            <td>${esc(cad.fecha)}</td>
+            <td class="num">${cad.dias}</td>
+            <td><span class="badge ${b}">${cad.estatus}</span></td>
+          </tr>`;
+        }).join("")
+      : `<tr><td colspan="7" class="empty-state">Sin caducidades registradas en Farmacia.</td></tr>`;
+  } else if (vista === "controlados") {
+    thead.innerHTML = `<tr><th>Sucursal</th><th>Estante</th><th>Código</th><th>Medicamento (Receta)</th><th class="num">Stock</th><th class="num">Precio</th></tr>`;
+    const rows = itemsFarm.filter((it) => it.requiere_receta && (!q || `${it.nombre} ${it.codigo_barras}`.toLowerCase().includes(q)));
+    tbody.innerHTML = rows.length
+      ? rows.map((it) => `<tr><td>${esc(sucursalName(it.sucursal_id))}</td><td>${esc(it.localizacion || "—")}</td><td>${esc(it.codigo_barras)}</td><td><b>${esc(it.nombre)}</b></td><td class="num">${Number(it.existencia || 0)}</td><td class="num">${money(it.precio_venta)}</td></tr>`).join("")
+      : `<tr><td colspan="6" class="empty-state">Sin medicamentos marcados con receta.</td></tr>`;
+  } else if (vista === "recetas") {
+    thead.innerHTML = `<tr><th>Sucursal</th><th>Tipo</th><th>Folio</th><th>Fecha</th><th>Paciente</th><th>Médico / Cédula</th></tr>`;
+    const rows = state.recetas.filter((r) => !q || `${r.folio} ${r.paciente_nombre} ${r.medico_nombre}`.toLowerCase().includes(q));
+    tbody.innerHTML = rows.length
+      ? rows.map((r) => `<tr><td>${esc(sucursalName(r.sucursal_id))}</td><td><span class="badge badge-navy">${esc(r.tipo_registro)}</span></td><td>${esc(r.folio)}</td><td>${esc(r.fecha_iso)}</td><td><b>${esc(r.paciente_nombre)}</b></td><td>${esc(r.medico_nombre)} (${esc(r.medico_cedula || "—")})</td></tr>`).join("")
+      : `<tr><td colspan="6" class="empty-state">Sin recetas sincronizadas.</td></tr>`;
+  } else {
+    thead.innerHTML = `<tr><th>Sucursal</th><th>ID Exp.</th><th>Paciente</th><th>Teléfono</th><th>Alergias</th></tr>`;
+    const rows = state.expedientes.filter((e) => !q || `${e.nombre} ${e.telefono} ${e.alergias}`.toLowerCase().includes(q));
+    tbody.innerHTML = rows.length
+      ? rows.map((e) => `<tr><td>${esc(sucursalName(e.sucursal_id))}</td><td>${esc(e.expediente_id)}</td><td><b>${esc(e.nombre)}</b></td><td>${esc(e.telefono || "—")}</td><td>${esc(e.alergias || "Ninguna")}</td></tr>`).join("")
+      : `<tr><td colspan="5" class="empty-state">Sin expedientes clínicos registrados.</td></tr>`;
+  }
+}
+
+function renderAbarrotes() {
+  const vista = $("sel-ab-vista").value;
+  const q = $("inp-busq-ab").value.trim().toLowerCase();
+  const thead = $("thead-ab");
+  const tbody = $("tbody-ab");
+  const itemsAb = state.inventario.filter((it) => state.selectedSucursalId > 0 || GIROS_ABARROTES.has(sucursalGiro(it.sucursal_id)));
+
+  if (vista === "bajo") {
+    thead.innerHTML = `<tr><th>Sucursal</th><th>Producto</th><th>Pasillo / Anaquel</th><th class="num">Stock</th><th class="num">Mín.</th><th class="num">Venta</th></tr>`;
+    const rows = itemsAb.filter((it) => !it.es_servicio && Number(it.existencia || 0) <= Math.max(1, Number(it.stock_minimo || 5)))
+      .filter((it) => !q || `${it.nombre} ${it.localizacion} ${it.codigo_barras}`.toLowerCase().includes(q));
+    tbody.innerHTML = rows.length
+      ? rows.slice(0, 200).map((it) => `<tr><td>${esc(sucursalName(it.sucursal_id))}</td><td><b>${esc(it.nombre)}</b></td><td>${esc(it.localizacion || "—")}</td><td class="num"><span class="badge badge-danger">${Number(it.existencia || 0)}</span></td><td class="num">${Number(it.stock_minimo || 5)}</td><td class="num">${money(it.precio_venta)}</td></tr>`).join("")
+      : `<tr><td colspan="6" class="empty-state">Todo el inventario de Abarrotes está arriba del mínimo.</td></tr>`;
+  } else if (vista === "fefo") {
+    thead.innerHTML = `<tr><th>Sucursal</th><th>Producto</th><th>Pasillo / Anaquel</th><th>Caducidad</th><th class="num">Días</th><th>Estatus</th></tr>`;
+    const rows = itemsAb.map((it) => ({ it, cad: clasificarCaducidad(it.datos_extendidos) }))
+      .filter((x) => x.cad.estatus !== "SIN_FECHA")
+      .filter((x) => !q || `${x.it.nombre} ${x.it.localizacion}`.toLowerCase().includes(q))
+      .sort((a, b) => a.cad.dias - b.cad.dias);
+    tbody.innerHTML = rows.length
+      ? rows.map(({ it, cad }) => `<tr><td>${esc(sucursalName(it.sucursal_id))}</td><td><b>${esc(it.nombre)}</b></td><td>${esc(it.localizacion || "—")}</td><td>${esc(cad.fecha)}</td><td class="num">${cad.dias}</td><td><span class="badge ${cad.estatus === "CADUCADO" ? "badge-danger" : "badge-warn"}">${cad.estatus}</span></td></tr>`).join("")
+      : `<tr><td colspan="6" class="empty-state">Sin fechas de caducidad capturadas en Abarrotes.</td></tr>`;
+  } else {
+    thead.innerHTML = `<tr><th>Sucursal</th><th>Folio</th><th>Fecha</th><th>Vendedor</th><th class="num">Total</th></tr>`;
+    const rows = getFilteredVentas().filter((v) => state.selectedSucursalId > 0 || GIROS_ABARROTES.has(sucursalGiro(v.sucursal_id)))
+      .filter((v) => !q || `${v.vendedor} ${v.resumen_articulos} ${v.folio_local}`.toLowerCase().includes(q));
+    tbody.innerHTML = rows.length
+      ? rows.slice(0, 150).map((v) => `<tr><td>${esc(sucursalName(v.sucursal_id))}</td><td>#${esc(v.folio_local)}</td><td>${esc(v.fecha)}</td><td>${esc(v.vendedor || "—")}</td><td class="num"><b>${money(v.total)}</b></td></tr>`).join("")
+      : `<tr><td colspan="5" class="empty-state">Sin ventas en el periodo.</td></tr>`;
+  }
+}
+
+function renderClientes() {
+  const q = $("inp-busq-cli").value.trim().toLowerCase();
+  const rows = state.clientes.filter((c) => !q || `${c.nombre} ${c.rfc} ${c.telefono} ${c.celular}`.toLowerCase().includes(q));
+  const tbody = $("tbody-cli");
+  if (!rows.length) {
+    tbody.innerHTML = `<tr><td colspan="6" class="empty-state">Sin clientes registrados en la nube.</td></tr>`;
+    return;
+  }
+  tbody.innerHTML = rows
+    .slice(0, 200)
+    .map(
+      (c) => `<tr>
+        <td>${esc(sucursalName(c.sucursal_id))}</td>
+        <td><b>${esc(c.nombre)}</b><div style="font-size:11px;color:#64748b;">${esc(c.rfc || c.grupo || "")}</div></td>
+        <td>${esc(c.celular || c.telefono || "—")}</td>
+        <td class="num"><b>${Number(c.puntos || 0).toFixed(2)}</b></td>
+        <td class="num">${money(c.monedero)}</td>
+        <td><button type="button" class="btn btn-soft btn-sm" data-edit-pts="${c.id}">🅿 Ajustar</button></td>
+      </tr>`
+    )
+    .join("");
+
+  tbody.querySelectorAll("button[data-edit-pts]").forEach((btn) => {
+    btn.addEventListener("click", () => openPuntosModal(Number(btn.dataset.editPts)));
+  });
+}
+
+function renderEquipo() {
+  $("tbody-sucs").innerHTML = state.sucursales.length
+    ? state.sucursales
+        .map(
+          (s) => `<tr>
+            <td><b>#${s.id}</b></td>
+            <td><b>${esc(s.nombre)}</b></td>
+            <td><span class="badge badge-navy">${esc(s.tipo_pagina || "Página Base")}</span></td>
+            <td>${esc(s.direccion || "—")}</td>
+            <td><span class="badge ${s.activa !== false ? "badge-ok" : "badge-danger"}">${s.activa !== false ? "Activa" : "Inactiva"}</span></td>
+          </tr>`
+        )
+        .join("")
+    : `<tr><td colspan="5" class="empty-state">Sin sucursales.</td></tr>`;
+
+  const tbodyE = $("tbody-emps");
+  tbodyE.innerHTML = state.empleados.length
+    ? state.empleados
+        .map(
+          (e) => `<tr>
+            <td>${esc(sucursalName(e.sucursal_id))}</td>
+            <td><b>${esc(e.usuario)}</b></td>
+            <td>${esc(e.nombre_completo || "—")}</td>
+            <td><span class="badge badge-navy">${esc(e.rol)}</span></td>
+            <td><span class="badge ${e.activo !== false ? "badge-ok" : "badge-danger"}">${e.activo !== false ? "Activo" : "Bloqueado"}</span></td>
+            <td><button type="button" class="btn btn-soft btn-sm" data-toggle-emp="${e.id}">${e.activo !== false ? "Desactivar" : "Activar"}</button></td>
+          </tr>`
+        )
+        .join("")
+    : `<tr><td colspan="6" class="empty-state">Sin empleados sincronizados.</td></tr>`;
+
+  tbodyE.querySelectorAll("button[data-toggle-emp]").forEach((btn) => {
+    btn.addEventListener("click", () => toggleEmpleadoActivo(Number(btn.dataset.toggleEmp)));
+  });
+}
+
+function renderTraspasosYRebalanceo() {
+  // Calcular sugerencias automáticas de rebalanceo por código entre sucursales
+  const porCodigo = {};
+  for (const it of state.inventario) {
+    if (it.es_servicio || !it.codigo_barras) continue;
+    if (!porCodigo[it.codigo_barras]) porCodigo[it.codigo_barras] = [];
+    porCodigo[it.codigo_barras].push(it);
+  }
+  const sugerencias = [];
+  for (const [cod, arr] of Object.entries(porCodigo)) {
+    if (arr.length < 2) continue;
+    const sobrantes = arr.filter((x) => Number(x.existencia || 0) >= Math.max(10, Number(x.stock_minimo || 5) * 3));
+    const faltantes = arr.filter((x) => Number(x.existencia || 0) <= Math.max(1, Number(x.stock_minimo || 5)));
+    if (sobrantes.length && faltantes.length) {
+      const orig = sobrantes.sort((a, b) => Number(b.existencia) - Number(a.existencia))[0];
+      const dest = faltantes.sort((a, b) => Number(a.existencia) - Number(b.existencia))[0];
+      if (orig.sucursal_id !== dest.sucursal_id) {
+        const cant = Math.max(1, Math.floor((Number(orig.existencia) - Number(dest.existencia)) / 3));
+        sugerencias.push({ cod, nombre: orig.nombre, orig, dest, cant });
+      }
+    }
+  }
+
+  $("tbody-reb").innerHTML = sugerencias.length
+    ? sugerencias.slice(0, 40).map((s) => `<tr>
+        <td><code>${esc(s.cod)}</code></td>
+        <td><b>${esc(s.nombre)}</b></td>
+        <td>${esc(sucursalName(s.orig.sucursal_id))} (${Number(s.orig.existencia)})</td>
+        <td>${esc(sucursalName(s.dest.sucursal_id))} (<span style="color:#dc2626;font-weight:700;">${Number(s.dest.existencia)}</span>)</td>
+        <td class="num"><span class="badge badge-ok">${s.cant} pzas</span></td>
+      </tr>`).join("")
+    : `<tr><td colspan="5" class="empty-state">No hay desbalances de inventario entre sucursales por ahora.</td></tr>`;
+
+  $("tbody-trasp").innerHTML = state.traspasos.length
+    ? state.traspasos.map((t) => `<tr>
+        <td><b>${esc(t.folio)}</b></td>
+        <td>${esc(t.tipo)}</td>
+        <td>${esc(t.sucursal_origen_nombre)} → ${esc(t.sucursal_destino_nombre)}</td>
+        <td>${esc(t.fecha_envio || "—")}</td>
+        <td class="num">${money(t.total)}</td>
+        <td><span class="badge ${t.estado === "APLICADO" ? "badge-ok" : "badge-warn"}">${esc(t.estado)}</span></td>
+      </tr>`).join("")
+    : `<tr><td colspan="6" class="empty-state">Sin traspasos registrados.</td></tr>`;
+}
+
+function renderOtrosGiros() {
+  const vista = $("sel-otros-vista").value;
+  const fuente =
+    vista === "gym" ? state.gymDatos :
+    vista === "rest" ? state.restDatos :
+    vista === "pap" ? state.papDatos :
+    state.girosDatos;
+
+  $("tbody-otros").innerHTML = fuente.length
+    ? fuente.slice(0, 150).map((r) => {
+        const dj = safeJsonParse(r.datos_json, {});
+        const det = dj.nombre || dj.cliente || dj.mesa || dj.descripcion || dj.plan_nombre || JSON.stringify(dj).slice(0, 70);
+        return `<tr>
+          <td>${esc(sucursalName(r.sucursal_id))}</td>
+          <td><span class="badge badge-navy">${esc(r.giro ? `${r.giro} · ${r.tipo_registro}` : r.tipo_registro)}</span></td>
+          <td><b>${esc(r.clave_registro)}</b></td>
+          <td>${esc(det)}</td>
+          <td>${esc(r.ultima_actualizacion || "—")}</td>
+        </tr>`;
+      }).join("")
+    : `<tr><td colspan="5" class="empty-state">Sin registros sincronizados para esta vista.</td></tr>`;
+}
+
+function renderWhatsApp() {
+  const tbody = $("tbody-wa");
+  if (!state.waConvs.length) {
+    tbody.innerHTML = `<tr><td colspan="5" class="empty-state">No hay conversaciones de WhatsApp en Supabase todavía.</td></tr>`;
+    return;
+  }
+  tbody.innerHTML = state.waConvs
+    .map(
+      (c) => `<tr>
+        <td>${esc(sucursalName(c.sucursal_id))}</td>
+        <td><b>${esc(c.nombre_cliente || c.telefono)}</b><div style="font-size:11px;color:#64748b;">${esc(c.telefono)}</div></td>
+        <td>${esc((c.ultimo_mensaje || "").slice(0, 60))}</td>
+        <td><span class="badge ${c.modo_bot ? "badge-navy" : "badge-warn"}">${c.modo_bot ? "🤖 Bot" : "👤 Asesor"}</span></td>
+        <td><button type="button" class="btn btn-soft btn-sm" data-wa-open="${c.id}">Ver Chat</button></td>
+      </tr>`
+    )
+    .join("");
+
+  tbody.querySelectorAll("button[data-wa-open]").forEach((btn) => {
+    btn.addEventListener("click", () => openWaChatModal(Number(btn.dataset.waOpen)));
+  });
+}
+
+// ==================== ACCIONES REMOTAS (ESCRITURA EN SUPABASE) ====================
+function openEditProductModal(id) {
+  const it = state.inventario.find((x) => Number(x.id) === id);
+  if (!it) return;
+  $("ep-id").value = String(it.id);
+  $("ep-nombre").value = it.nombre || "";
+  $("ep-compra").value = Number(it.precio_compra || 0);
+  $("ep-venta").value = Number(it.precio_venta || 0);
+  $("ep-stock").value = Number(it.existencia || 0);
+  $("ep-min").value = Number(it.stock_minimo || 5);
+  $("ep-ubic").value = it.localizacion || "";
+  $("modal-edit-prod").classList.remove("hidden");
+}
+
+async function saveEditProduct(e) {
+  e.preventDefault();
+  const id = Number($("ep-id").value);
+  const payload = {
+    nombre: $("ep-nombre").value.trim(),
+    precio_compra: Number($("ep-compra").value || 0),
+    precio_venta: Number($("ep-venta").value || 0),
+    existencia: Number($("ep-stock").value || 0),
+    stock_minimo: Number($("ep-min").value || 0),
+    localizacion: $("ep-ubic").value.trim(),
+    actualizado_por_admin: true,
+    ultima_actualizacion: nowISOFull()
+  };
+  try {
+    await window.sivenClient.update("inventario_sucursales", `id=eq.${id}`, payload);
+    $("modal-edit-prod").classList.add("hidden");
+    toast("✅ Producto actualizado en la nube (bajará a caja automáticamente).");
+    refreshAllData();
+  } catch (err) {
+    toast(`⚠ Error al guardar: ${err.message}`);
+  }
+}
+
+async function saveMassPrice(e) {
+  e.preventDefault();
+  const codigo = $("mp-codigo").value.trim();
+  const pv = Number($("mp-venta").value || 0);
+  const pcRaw = $("mp-compra").value.trim();
+  const payload = {
+    precio_venta: pv,
+    actualizado_por_admin: true,
+    ultima_actualizacion: nowISOFull()
+  };
+  if (pcRaw !== "") payload.precio_compra = Number(pcRaw);
+
+  try {
+    const res = await window.sivenClient.update(
+      "inventario_sucursales",
+      `codigo_barras=eq.${encodeURIComponent(codigo)}&eliminado=eq.false`,
+      payload
+    );
+    $("modal-mass-price").classList.add("hidden");
+    toast(`✅ Precio actualizado en ${(res || []).length} sucursal(es).`);
+    refreshAllData();
+  } catch (err) {
+    toast(`⚠ Error: ${err.message}`);
+  }
+}
+
+function openPuntosModal(id) {
+  const c = state.clientes.find((x) => Number(x.id) === id);
+  if (!c) return;
+  $("pt-id").value = String(c.id);
+  $("pt-suc-id").value = String(c.sucursal_id);
+  $("pt-clave-sync").value = c.clave_sync || "";
+  $("pt-nombre").value = c.nombre || "";
+  $("pt-info").textContent = `${c.nombre} — Actual: ${Number(c.puntos || 0).toFixed(2)} pts · ${money(c.monedero)}`;
+  $("pt-delta-pts").value = "0";
+  $("pt-delta-mon").value = "0";
+  $("pt-motivo").value = "";
+  $("modal-puntos").classList.remove("hidden");
+}
+
+async function savePuntosAjuste(e) {
+  e.preventDefault();
+  const id = Number($("pt-id").value);
+  const cli = state.clientes.find((x) => Number(x.id) === id);
+  if (!cli) return;
+  const dPts = Number($("pt-delta-pts").value || 0);
+  const dMon = Number($("pt-delta-mon").value || 0);
+  const motivo = $("pt-motivo").value.trim();
+  const ahora = nowISOFull();
+
+  try {
+    await window.sivenClient.update("clientes_sucursales", `id=eq.${id}`, {
+      puntos: Math.max(0, Number(cli.puntos || 0) + dPts),
+      monedero: Math.max(0, Number(cli.monedero || 0) + dMon),
+      ultima_actualizacion: ahora
+    });
+    await window.sivenClient.insert("movimientos_monedero_sucursales", {
+      sucursal_id: Number(cli.sucursal_id),
+      folio_sync: `PWA-${Date.now()}`,
+      cliente_clave_sync: cli.clave_sync || "",
+      cliente_nombre: cli.nombre || "",
+      fecha: ahora,
+      tipo: "AJUSTE",
+      monto_compra: 0,
+      puntos: dPts,
+      monedero_mxn: dMon,
+      forma_pago: "Ajuste Admin",
+      usuario: (window.sivenClient.userEmail || "ADMIN").slice(0, 75),
+      comentario: motivo,
+      ultima_actualizacion: ahora
+    });
+    $("modal-puntos").classList.add("hidden");
+    toast("✅ Puntos y monedero actualizados.");
+    refreshAllData();
+  } catch (err) {
+    toast(`⚠ Error: ${err.message}`);
+  }
+}
+
+async function saveNuevaSucursal(e) {
+  e.preventDefault();
+  try {
+    await window.sivenClient.insert("sucursales", {
+      nombre: $("ns-nombre").value.trim(),
+      tipo_pagina: $("ns-giro").value,
+      direccion: $("ns-dir").value.trim(),
+      activa: true,
+      es_matriz: state.sucursales.length === 0
+    });
+    $("modal-nueva-suc").classList.add("hidden");
+    $("form-nueva-suc").reset();
+    toast("✅ Sucursal creada en Supabase.");
+    refreshAllData();
+  } catch (err) {
+    toast(`⚠ Error: ${err.message}`);
+  }
+}
+
+async function saveNuevoEmpleado(e) {
+  e.preventDefault();
+  try {
+    await window.sivenClient.insert("usuarios_sucursales", {
+      sucursal_id: Number($("ne-sucursal").value),
+      usuario: $("ne-usuario").value.trim().toLowerCase(),
+      password: $("ne-pass").value.trim(),
+      rol: $("ne-rol").value,
+      nombre_completo: $("ne-nombre").value.trim(),
+      activo: true,
+      eliminado: false,
+      ultima_actualizacion: nowISOFull()
+    });
+    $("modal-nuevo-emp").classList.add("hidden");
+    $("form-nuevo-emp").reset();
+    toast("✅ Empleado creado (se sincronizará a su sucursal).");
+    refreshAllData();
+  } catch (err) {
+    toast(`⚠ Error: ${err.message}`);
+  }
+}
+
+async function toggleEmpleadoActivo(id) {
+  const emp = state.empleados.find((x) => Number(x.id) === id);
+  if (!emp) return;
+  try {
+    await window.sivenClient.update("usuarios_sucursales", `id=eq.${id}`, {
+      activo: emp.activo === false,
+      ultima_actualizacion: nowISOFull()
+    });
+    toast(`✅ Empleado ${emp.usuario} ${emp.activo === false ? "activado" : "bloqueado"}.`);
+    refreshAllData();
+  } catch (err) {
+    toast(`⚠ Error: ${err.message}`);
+  }
+}
+
+async function openWaChatModal(id) {
+  const c = state.waConvs.find((x) => Number(x.id) === id);
+  if (!c) return;
+  state.activeWaChat = c;
+  $("wa-modal-title").textContent = `💬 ${c.nombre_cliente || c.telefono} (${c.telefono})`;
+  $("btn-wa-toggle-bot").textContent = c.modo_bot ? "⏸ Pausar Bot (Asesor)" : "▶ Reactivar Bot";
+  $("wa-chat-box").innerHTML = `<div class="empty-state">Cargando mensajes...</div>`;
+  $("modal-wa-chat").classList.remove("hidden");
+
+  const msgs = await safeSelect(
+    "whatsapp_mensajes",
+    `select=*&sucursal_id=eq.${c.sucursal_id}&telefono=eq.${encodeURIComponent(c.telefono)}&order=id.asc&limit=100`
+  );
+  $("wa-chat-box").innerHTML = msgs.length
+    ? msgs
+        .map(
+          (m) => `<div class="wa-msg ${m.direccion === "IN" ? "in" : "out"}">
+            <div style="font-size:10px;font-weight:700;color:#0b5d7a;">${esc(m.autor_nombre || m.remitente)}</div>
+            <div>${esc(m.texto).replace(/\n/g, "<br>")}</div>
+            <div class="meta">${esc(m.fecha_iso || "")}</div>
+          </div>`
+        )
+        .join("")
+    : `<div class="empty-state">Sin mensajes registrados.</div>`;
+  $("wa-chat-box").scrollTop = $("wa-chat-box").scrollHeight;
+}
+
+async function toggleWaBotActiveChat() {
+  const c = state.activeWaChat;
+  if (!c) return;
+  const nuevo = !c.modo_bot;
+  try {
+    await window.sivenClient.update("whatsapp_conversaciones", `id=eq.${c.id}`, { modo_bot: nuevo });
+    c.modo_bot = nuevo;
+    $("btn-wa-toggle-bot").textContent = nuevo ? "⏸ Pausar Bot (Asesor)" : "▶ Reactivar Bot";
+    toast(nuevo ? "🤖 Bot reactivado en este chat." : "👤 Bot pausado (atención humana).");
+    renderWhatsApp();
+  } catch (err) {
+    toast(`⚠ Error: ${err.message}`);
+  }
+}
+
+// ==================== ESCÁNER DE CÁMARA ====================
+async function openBarcodeScanner() {
+  $("modal-scanner").classList.remove("hidden");
+  const msg = $("scanner-msg");
+  if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+    msg.textContent = "Tu navegador no permite abrir la cámara (asegúrate de abrir la PWA por HTTPS).";
+    return;
+  }
+  try {
+    const stream = await navigator.mediaDevices.getUserMedia({
+      video: { facingMode: { ideal: "environment" } }
+    });
+    state.scannerStream = stream;
+    const video = $("scanner-video");
+    video.srcObject = stream;
+    await video.play();
+
+    if ("BarcodeDetector" in window) {
+      const detector = new window.BarcodeDetector({
+        formats: ["ean_13", "ean_8", "code_128", "upc_a", "upc_e", "qr_code"]
+      });
+      msg.textContent = "Apunta al código de barras...";
+      const scanLoop = async () => {
+        if (!state.scannerStream) return;
+        try {
+          const codes = await detector.detect(video);
+          if (codes && codes.length > 0) {
+            const raw = codes[0].rawValue;
+            closeBarcodeScanner();
+            $("inp-busq-inv").value = raw;
+            renderInventario();
+            toast(`📷 Código leído: ${raw}`);
+            return;
+          }
+        } catch (_e) {}
+        state.scannerLoopId = requestAnimationFrame(scanLoop);
+      };
+      scanLoop();
+    } else {
+      msg.textContent = "Cámara activa, pero iOS Safari no soporta BarcodeDetector nativo. Escribe el código manualmente en el buscador.";
+    }
+  } catch (err) {
+    msg.textContent = `No se pudo abrir la cámara: ${err.message}`;
+  }
+}
+
+function closeBarcodeScanner() {
+  if (state.scannerLoopId) cancelAnimationFrame(state.scannerLoopId);
+  state.scannerLoopId = null;
+  if (state.scannerStream) {
+    state.scannerStream.getTracks().forEach((t) => t.stop());
+    state.scannerStream = null;
+  }
+  $("modal-scanner").classList.add("hidden");
+}
+
+// ==================== EXPORTAR CSV (EXCEL) ====================
+function exportActiveTabCsv() {
+  const panel = document.querySelector(`#tab-${state.activeTab}`);
+  const table = panel ? panel.querySelector("table") : null;
+  if (!table) {
+    toast("No hay tabla visible para exportar.");
+    return;
+  }
+  const rows = [];
+  table.querySelectorAll("tr").forEach((tr) => {
+    const cols = [];
+    tr.querySelectorAll("th, td").forEach((cell) => {
+      const txt = cell.innerText.replace(/\s+/g, " ").trim().replace(/"/g, '""');
+      cols.push(`"${txt}"`);
+    });
+    if (cols.length) rows.push(cols.join(","));
+  });
+  const blob = new Blob(["\uFEFF" + rows.join("\r\n")], { type: "text/csv;charset=utf-8;" });
+  const a = document.createElement("a");
+  a.href = URL.createObjectURL(blob);
+  a.download = `SIVEN_${state.activeTab}_${todayISO()}.csv`;
+  a.click();
+  URL.revokeObjectURL(a.href);
+  toast("📗 Archivo CSV descargado (listo para Excel).");
+}
+
+// ==================== NAVEGACIÓN Y EVENTOS ====================
+function switchTab(tabName) {
+  state.activeTab = tabName;
+  document.querySelectorAll(".tab-panel").forEach((p) => p.classList.add("hidden"));
+  const target = $(`tab-${tabName}`);
+  if (target) target.classList.remove("hidden");
+
+  document.querySelectorAll(".tab-chip").forEach((c) => c.classList.toggle("active", c.dataset.tab === tabName));
+  document.querySelectorAll(".bnav-btn").forEach((b) => b.classList.toggle("active", b.dataset.tab === tabName));
+}
+
+function setPeriodDays(days, triggerFetch = true) {
+  const fin = new Date();
+  let ini = new Date(fin);
+  if (days === 30) {
+    ini = new Date(fin.getFullYear(), fin.getMonth(), 1);
+  } else if (days > 0) {
+    ini.setDate(fin.getDate() - days);
+  }
+  const fmt = (d) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
+  $("inp-fecha-ini").value = fmt(ini);
+  $("inp-fecha-fin").value = fmt(fin);
+
+  document.querySelectorAll(".pill-btn").forEach((b) => b.classList.toggle("active", Number(b.dataset.days) === days));
+  if (triggerFetch) renderEverything();
+}
+
+function bindEvents() {
+  $("btn-mode-auth").addEventListener("click", () => setAuthMode("auth"));
+  $("btn-mode-anon").addEventListener("click", () => setAuthMode("anon"));
+
+  $("login-form").addEventListener("submit", async (e) => {
+    e.preventDefault();
+    const errBox = $("login-error");
+    errBox.classList.add("hidden");
+    const btn = $("btn-login-submit");
+    btn.disabled = true;
+    btn.textContent = "Conectando...";
+
+    try {
+      const url = $("inp-sb-url").value.trim();
+      const key = $("inp-sb-key").value.trim();
+      if (state.authMode === "auth") {
+        await window.sivenClient.signInWithPassword(url, key, $("inp-email").value.trim(), $("inp-password").value);
+      } else {
+        await window.sivenClient.connectWithAnonOnly(url, key);
+      }
+      showAppShell();
+    } catch (err) {
+      errBox.textContent = `⚠ ${err.message}`;
+      errBox.classList.remove("hidden");
+    } finally {
+      btn.disabled = false;
+      btn.textContent = "Entrar al Panel Ejecutivo";
+    }
+  });
+
+  $("btn-logout").addEventListener("click", () => {
+    clearInterval(state.liveTimer);
+    window.sivenClient.signOut();
+    showLoginScreen();
+  });
+
+  $("btn-refresh-top").addEventListener("click", refreshAllData);
+  $("btn-export-csv").addEventListener("click", exportActiveTabCsv);
+  $("sel-sucursal").addEventListener("change", refreshAllData);
+  $("inp-fecha-ini").addEventListener("change", renderEverything);
+  $("inp-fecha-fin").addEventListener("change", renderEverything);
+
+  document.querySelectorAll(".pill-btn").forEach((b) => {
+    b.addEventListener("click", () => setPeriodDays(Number(b.dataset.days), true));
+  });
+
+  $("chk-live").addEventListener("change", (e) => {
+    clearInterval(state.liveTimer);
+    if (e.target.checked) {
+      state.liveTimer = setInterval(refreshAllData, 30000);
+      toast("🟢 Actualización automática cada 30s activada.");
+    }
+  });
+
+  document.querySelectorAll(".tab-chip, .bnav-btn").forEach((el) => {
+    el.addEventListener("click", () => switchTab(el.dataset.tab));
+  });
+
+  $("sel-resumen-detalle").addEventListener("change", renderResumenDetalle);
+  $("inp-busq-inv").addEventListener("input", renderInventario);
+  $("sel-filtro-inv").addEventListener("change", renderInventario);
+  $("sel-farm-vista").addEventListener("change", renderFarmacia);
+  $("inp-busq-farm").addEventListener("input", renderFarmacia);
+  $("sel-ab-vista").addEventListener("change", renderAbarrotes);
+  $("inp-busq-ab").addEventListener("input", renderAbarrotes);
+  $("inp-busq-cli").addEventListener("input", renderClientes);
+  $("sel-otros-vista").addEventListener("change", renderOtrosGiros);
+
+  $("form-edit-prod").addEventListener("submit", saveEditProduct);
+  $("btn-open-mass-price").addEventListener("click", () => $("modal-mass-price").classList.remove("hidden"));
+  $("form-mass-price").addEventListener("submit", saveMassPrice);
+  $("btn-open-scanner").addEventListener("click", openBarcodeScanner);
+  $("btn-close-scanner").addEventListener("click", closeBarcodeScanner);
+  $("form-puntos").addEventListener("submit", savePuntosAjuste);
+  $("btn-nueva-suc").addEventListener("click", () => $("modal-nueva-suc").classList.remove("hidden"));
+  $("form-nueva-suc").addEventListener("submit", saveNuevaSucursal);
+  $("btn-nuevo-emp").addEventListener("click", () => $("modal-nuevo-emp").classList.remove("hidden"));
+  $("form-nuevo-emp").addEventListener("submit", saveNuevoEmpleado);
+  $("btn-wa-toggle-bot").addEventListener("click", toggleWaBotActiveChat);
+
+  document.querySelectorAll("[data-close]").forEach((btn) => {
+    btn.addEventListener("click", () => $(btn.dataset.close).classList.add("hidden"));
+  });
+}
+
+// ==================== ARRANQUE ====================
+document.addEventListener("DOMContentLoaded", () => {
+  initPWA();
+  bindEvents();
+  if (window.sivenClient.isConfigured()) {
+    showAppShell();
+  } else {
+    showLoginScreen();
+  }
+});

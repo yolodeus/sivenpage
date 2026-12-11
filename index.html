@@ -1,0 +1,708 @@
+<!DOCTYPE html>
+<html lang="es-MX">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" />
+  <title>SIVEN Admin — Panel Ejecutivo Multisucursal</title>
+
+  <!-- PWA Android / Estándar -->
+  <link rel="manifest" href="./manifest.json" />
+  <meta name="theme-color" content="#071525" />
+
+  <!-- PWA iPhone / iPad (iOS Safari) -->
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+  <meta name="apple-mobile-web-app-title" content="SIVEN Admin" />
+  <link rel="apple-touch-icon" href="./icons/apple-touch-icon.png" />
+  <link rel="icon" type="image/png" href="./icons/icon-192.png" />
+
+  <link rel="stylesheet" href="./styles.css" />
+</head>
+<body>
+
+  <!-- ==================== 1. PANTALLA DE ACCESO / CONEXIÓN ==================== -->
+  <section id="login-screen" class="login-screen">
+    <div class="login-card">
+      <div class="login-brand">
+        <img src="./icons/logo-siven.png" alt="Logo SIVEN" />
+        <div>
+          <h1>SIVEN ADMIN</h1>
+          <p>Panel Ejecutivo Multisucursal (PWA)</p>
+        </div>
+      </div>
+
+      <div class="auth-mode-tabs">
+        <button type="button" id="btn-mode-auth" class="auth-mode-btn active">🔐 Login Seguro (Auth)</button>
+        <button type="button" id="btn-mode-anon" class="auth-mode-btn">⚡ Conexión Rápida</button>
+      </div>
+
+      <div id="login-error" class="alert-error hidden"></div>
+
+      <form id="login-form">
+        <div class="field">
+          <label for="inp-sb-url">URL del Proyecto Supabase</label>
+          <input id="inp-sb-url" type="url" placeholder="https://tu-proyecto.supabase.co" required />
+        </div>
+
+        <div class="field">
+          <label for="inp-sb-key">Clave Pública (Publishable / Anon Key)</label>
+          <input id="inp-sb-key" type="password" placeholder="eyJhbGciOi... o sb_publishable_..." required />
+        </div>
+
+        <div id="auth-credentials-box">
+          <div class="field">
+            <label for="inp-email">Correo del Administrador</label>
+            <input id="inp-email" type="email" placeholder="dueno@tunegocio.com" autocomplete="username" />
+          </div>
+          <div class="field">
+            <label for="inp-password">Contraseña</label>
+            <input id="inp-password" type="password" placeholder="••••••••" autocomplete="current-password" />
+          </div>
+        </div>
+
+        <div id="login-hint" class="hint-box">
+          Usa tu correo y contraseña creados en <b>Supabase → Authentication → Users</b>. Nunca ingreses tu contraseña de PostgreSQL ni la clave <code>service_role</code>.
+        </div>
+
+        <button type="submit" id="btn-login-submit" class="btn btn-primary btn-block">
+          Entrar al Panel Ejecutivo
+        </button>
+      </form>
+    </div>
+  </section>
+
+  <!-- ==================== 2. APLICACIÓN PRINCIPAL ==================== -->
+  <div id="app-shell" class="hidden">
+    <header class="app-header">
+      <div class="header-row">
+        <div class="brand-inline">
+          <img src="./icons/logo-siven.png" alt="SIVEN" />
+          <div>
+            <div class="brand-title">SIVEN ADMIN</div>
+            <div id="hdr-user-sub" class="brand-sub">Panel del Dueño</div>
+          </div>
+        </div>
+        <div class="header-actions">
+          <button type="button" id="btn-refresh-top" class="icon-btn" title="Actualizar datos">🔄</button>
+          <button type="button" id="btn-export-csv" class="icon-btn" title="Exportar Excel (CSV)">📗 CSV</button>
+          <button type="button" id="btn-logout" class="icon-btn" title="Cerrar sesión">Salir</button>
+        </div>
+      </div>
+
+      <!-- Banner instalable en Android / Instrucciones iPhone -->
+      <div id="install-banner" class="install-banner hidden">
+        <div class="install-banner-inner">
+          <span id="install-banner-text">📲 Instala SIVEN Admin en tu pantalla de inicio.</span>
+          <div>
+            <button type="button" id="btn-install-pwa" class="btn btn-accent btn-sm hidden">Instalar App</button>
+            <button type="button" id="btn-dismiss-install" class="btn btn-soft btn-sm">Cerrar</button>
+          </div>
+        </div>
+      </div>
+    </header>
+
+    <main class="app-main">
+      <!-- Filtros Globales -->
+      <section class="filters-card">
+        <div class="filters-row">
+          <select id="sel-sucursal" class="select-branch">
+            <option value="0">🌐 Todas las Sucursales (Consolidado)</option>
+          </select>
+          <input id="inp-fecha-ini" type="date" />
+          <input id="inp-fecha-fin" type="date" />
+        </div>
+        <div class="filters-row" style="justify-content: space-between;">
+          <div class="period-pills">
+            <button type="button" class="pill-btn active" data-days="0">Hoy</button>
+            <button type="button" class="pill-btn" data-days="7">7 días</button>
+            <button type="button" class="pill-btn" data-days="30">Mes</button>
+          </div>
+          <label style="display:flex;align-items:center;gap:6px;font-size:12px;font-weight:700;color:#071525;">
+            <input type="checkbox" id="chk-live" /> En vivo (30s)
+          </label>
+        </div>
+        <div class="status-bar">
+          <span id="lbl-sync-status">Listo para consultar Supabase</span>
+          <span id="lbl-active-giros"></span>
+        </div>
+      </section>
+
+      <!-- 6 KPIs Ejecutivos -->
+      <section class="kpi-grid">
+        <div class="kpi-card">
+          <div class="kpi-label">💰 Ventas Consolid.</div>
+          <div id="kpi-ventas" class="kpi-value c-ok">$0.00</div>
+          <div id="kpi-costo" class="kpi-sub">Costo: $0.00</div>
+        </div>
+        <div class="kpi-card">
+          <div class="kpi-label">📈 Utilidad Bruta</div>
+          <div id="kpi-utilidad" class="kpi-value c-cyan">$0.00</div>
+          <div id="kpi-margen" class="kpi-sub">Margen: 0%</div>
+        </div>
+        <div class="kpi-card">
+          <div class="kpi-label">🧾 Tickets</div>
+          <div id="kpi-tickets" class="kpi-value c-blue">0</div>
+          <div id="kpi-prom" class="kpi-sub">Prom: $0.00</div>
+        </div>
+        <div class="kpi-card">
+          <div class="kpi-label">📦 Valor Inventario</div>
+          <div id="kpi-inv-venta" class="kpi-value c-purple">$0.00</div>
+          <div id="kpi-inv-costo" class="kpi-sub">Costo: $0.00</div>
+        </div>
+        <div class="kpi-card">
+          <div class="kpi-label">⚠ Stock Bajo / Cad.</div>
+          <div id="kpi-alertas" class="kpi-value c-danger">0 / 0</div>
+          <div id="kpi-prox30" class="kpi-sub">Próx. 30d: 0</div>
+        </div>
+        <div class="kpi-card">
+          <div class="kpi-label">🏢 Sucursales</div>
+          <div id="kpi-sucursales" class="kpi-value c-teal">0 / 0</div>
+          <div class="kpi-sub">Activas en nube</div>
+        </div>
+      </section>
+
+      <!-- Pestañas (las de giros se muestran dinámicamente según la sucursal seleccionada) -->
+      <nav class="tabs-scroller" id="tabs-bar">
+        <button type="button" class="tab-chip active" data-tab="resumen" id="chip-resumen">📊 Resumen & Ranking</button>
+        <button type="button" class="tab-chip" data-tab="inventario" id="chip-inventario">📦 Inventario y Precios</button>
+        <button type="button" class="tab-chip hidden" data-tab="farmacia" id="chip-farmacia">💊 Farmacias / Vigencias</button>
+        <button type="button" class="tab-chip hidden" data-tab="abarrotes" id="chip-abarrotes">🛒 Abarrotes / FEFO</button>
+        <button type="button" class="tab-chip" data-tab="clientes" id="chip-clientes">👥 Clientes y Puntos</button>
+        <button type="button" class="tab-chip" data-tab="equipo" id="chip-equipo">🧑‍💼 Sucursales y Equipo</button>
+        <button type="button" class="tab-chip" data-tab="traspasos" id="chip-traspasos">🚚 Traspasos / Rebalanceo</button>
+        <button type="button" class="tab-chip hidden" data-tab="otros" id="chip-otros">🏪 Otros Giros</button>
+        <button type="button" class="tab-chip" data-tab="whatsapp" id="chip-whatsapp">💬 WhatsApp</button>
+      </nav>
+
+      <!-- ========== TAB 1: RESUMEN & RANKING + VENTAS Y CORTES ========== -->
+      <section id="tab-resumen" class="tab-panel">
+        <div class="section-card">
+          <div class="section-header">
+            <h2 class="section-title">Comparativo de Sucursales (toca una fila para filtrar)</h2>
+          </div>
+          <div class="table-wrap">
+            <table class="siven-table">
+              <thead>
+                <tr>
+                  <th>Sucursal</th>
+                  <th>Giro</th>
+                  <th class="num">Ventas</th>
+                  <th class="num">Utilidad</th>
+                  <th class="num">Margen</th>
+                  <th class="num">Tickets</th>
+                  <th class="num">Stock Bajo</th>
+                </tr>
+              </thead>
+              <tbody id="tbody-ranking"></tbody>
+            </table>
+          </div>
+        </div>
+
+        <div class="section-card">
+          <div class="section-header">
+            <h2 class="section-title">🧾 Últimas Ventas y Cortes de Caja</h2>
+            <select id="sel-resumen-detalle" style="padding:6px 10px;border-radius:8px;border:1px solid #b6c8d9;font-size:12px;font-weight:700;">
+              <option value="ventas">Ventas del Periodo</option>
+              <option value="cortes">Cortes y Movimientos de Caja</option>
+            </select>
+          </div>
+          <div class="table-wrap">
+            <table class="siven-table">
+              <thead id="thead-resumen-det"></thead>
+              <tbody id="tbody-resumen-det"></tbody>
+            </table>
+          </div>
+        </div>
+      </section>
+
+      <!-- ========== TAB 2: INVENTARIO, ESCÁNER Y PRECIOS REMOTOS ========== -->
+      <section id="tab-inventario" class="tab-panel hidden">
+        <div class="section-card">
+          <div class="section-header">
+            <h2 class="section-title">📦 Inventario y Edición Remota de Precios</h2>
+            <div style="display:flex;gap:6px;flex-wrap:wrap;">
+              <button type="button" id="btn-open-scanner" class="btn btn-cyan btn-sm">📷 Escanear</button>
+              <button type="button" id="btn-open-mass-price" class="btn btn-primary btn-sm">⚡ Precio Masivo</button>
+            </div>
+          </div>
+
+          <div class="toolbar-inline">
+            <input id="inp-busq-inv" type="search" placeholder="🔍 Buscar código, nombre, estante o categoría..." />
+            <select id="sel-filtro-inv" style="flex:0 1 190px;">
+              <option value="TODOS">Todos los artículos</option>
+              <option value="BAJO">⚠ Solo Stock Bajo</option>
+              <option value="AGOTADO">🔴 Solo Agotados (0)</option>
+            </select>
+          </div>
+
+          <div class="table-wrap">
+            <table class="siven-table">
+              <thead>
+                <tr>
+                  <th>Sucursal</th>
+                  <th>Código</th>
+                  <th>Producto</th>
+                  <th>Estante / Ubic.</th>
+                  <th class="num">Stock</th>
+                  <th class="num">Costo</th>
+                  <th class="num">Venta</th>
+                  <th>Acción</th>
+                </tr>
+              </thead>
+              <tbody id="tbody-inv"></tbody>
+            </table>
+          </div>
+        </div>
+      </section>
+
+      <!-- ========== TAB 3: FARMACIAS / COESPRIS / VIGENCIAS ========== -->
+      <section id="tab-farmacia" class="tab-panel hidden">
+        <div class="section-card">
+          <div class="section-header">
+            <h2 class="section-title">💊 Farmacia — Caducidades FEFO, Controlados y Recetas</h2>
+            <select id="sel-farm-vista" style="padding:7px 10px;border-radius:8px;border:1px solid #b6c8d9;font-size:12px;font-weight:700;">
+              <option value="vigencias">Semáforo de Caducidades (FEFO)</option>
+              <option value="controlados">Medicamentos con Receta</option>
+              <option value="recetas">Recetas / COESPRIS</option>
+              <option value="expedientes">Expedientes Clínicos</option>
+            </select>
+          </div>
+          <div class="toolbar-inline">
+            <input id="inp-busq-farm" type="search" placeholder="🔍 Buscar medicamento, lote, estante, paciente o médico..." />
+          </div>
+          <div class="table-wrap">
+            <table class="siven-table">
+              <thead id="thead-farm"></thead>
+              <tbody id="tbody-farm"></tbody>
+            </table>
+          </div>
+        </div>
+      </section>
+
+      <!-- ========== TAB 4: ABARROTES / CONSUMO ========== -->
+      <section id="tab-abarrotes" class="tab-panel hidden">
+        <div class="section-card">
+          <div class="section-header">
+            <h2 class="section-title">🛒 Abarrotes / Consumo — Resurtido y Caducidades</h2>
+            <select id="sel-ab-vista" style="padding:7px 10px;border-radius:8px;border:1px solid #b6c8d9;font-size:12px;font-weight:700;">
+              <option value="bajo">⚠ Stock Bajo / Agotados</option>
+              <option value="fefo">⏳ Caducidades de Anaquel (FEFO)</option>
+              <option value="ventas">🧾 Ventas del Periodo</option>
+            </select>
+          </div>
+          <div class="toolbar-inline">
+            <input id="inp-busq-ab" type="search" placeholder="🔍 Buscar producto, pasillo/anaquel o vendedor..." />
+          </div>
+          <div class="table-wrap">
+            <table class="siven-table">
+              <thead id="thead-ab"></thead>
+              <tbody id="tbody-ab"></tbody>
+            </table>
+          </div>
+        </div>
+      </section>
+
+      <!-- ========== TAB 5: CLIENTES Y PUNTOS ========== -->
+      <section id="tab-clientes" class="tab-panel hidden">
+        <div class="section-card">
+          <div class="section-header">
+            <h2 class="section-title">👥 Directorio de Clientes, Puntos y Monedero</h2>
+          </div>
+          <div class="toolbar-inline">
+            <input id="inp-busq-cli" type="search" placeholder="🔍 Buscar cliente por nombre, RFC o teléfono..." />
+          </div>
+          <div class="table-wrap">
+            <table class="siven-table">
+              <thead>
+                <tr>
+                  <th>Sucursal</th>
+                  <th>Cliente</th>
+                  <th>Teléfono</th>
+                  <th class="num">Puntos</th>
+                  <th class="num">Monedero</th>
+                  <th>Acción</th>
+                </tr>
+              </thead>
+              <tbody id="tbody-cli"></tbody>
+            </table>
+          </div>
+        </div>
+      </section>
+
+      <!-- ========== TAB 6: SUCURSALES Y EMPLEADOS ========== -->
+      <section id="tab-equipo" class="tab-panel hidden">
+        <div class="section-card">
+          <div class="section-header">
+            <h2 class="section-title">🏢 Catálogo de Sucursales</h2>
+            <button type="button" id="btn-nueva-suc" class="btn btn-primary btn-sm">➕ Nueva Sucursal</button>
+          </div>
+          <div class="table-wrap">
+            <table class="siven-table">
+              <thead>
+                <tr>
+                  <th>ID</th>
+                  <th>Nombre</th>
+                  <th>Giro / Página</th>
+                  <th>Dirección</th>
+                  <th>Estado</th>
+                </tr>
+              </thead>
+              <tbody id="tbody-sucs"></tbody>
+            </table>
+          </div>
+        </div>
+
+        <div class="section-card">
+          <div class="section-header">
+            <h2 class="section-title">🧑‍💼 Empleados por Sucursal</h2>
+            <button type="button" id="btn-nuevo-emp" class="btn btn-accent btn-sm">➕ Nuevo Empleado</button>
+          </div>
+          <div class="table-wrap">
+            <table class="siven-table">
+              <thead>
+                <tr>
+                  <th>Sucursal</th>
+                  <th>Usuario</th>
+                  <th>Nombre</th>
+                  <th>Rol</th>
+                  <th>Estado</th>
+                  <th>Acción</th>
+                </tr>
+              </thead>
+              <tbody id="tbody-emps"></tbody>
+            </table>
+          </div>
+        </div>
+      </section>
+
+      <!-- ========== TAB 7: TRASPASOS Y REBALANCEO ========== -->
+      <section id="tab-traspasos" class="tab-panel hidden">
+        <div class="section-card">
+          <div class="section-header">
+            <h2 class="section-title">⚡ Sugerencias Automáticas de Rebalanceo entre Sucursales</h2>
+          </div>
+          <div class="table-wrap">
+            <table class="siven-table">
+              <thead>
+                <tr>
+                  <th>Código</th>
+                  <th>Producto</th>
+                  <th>Origen (Sobra)</th>
+                  <th>Destino (Falta)</th>
+                  <th class="num">Sugerido</th>
+                </tr>
+              </thead>
+              <tbody id="tbody-reb"></tbody>
+            </table>
+          </div>
+        </div>
+
+        <div class="section-card">
+          <div class="section-header">
+            <h2 class="section-title">🚚 Historial de Traspasos</h2>
+          </div>
+          <div class="table-wrap">
+            <table class="siven-table">
+              <thead>
+                <tr>
+                  <th>Folio</th>
+                  <th>Tipo</th>
+                  <th>Origen → Destino</th>
+                  <th>Fecha</th>
+                  <th class="num">Total</th>
+                  <th>Estado</th>
+                </tr>
+              </thead>
+              <tbody id="tbody-trasp"></tbody>
+            </table>
+          </div>
+        </div>
+      </section>
+
+      <!-- ========== TAB 8: OTROS GIROS (GYM / REST / PAP / SICAR) ========== -->
+      <section id="tab-otros" class="tab-panel hidden">
+        <div class="section-card">
+          <div class="section-header">
+            <h2 class="section-title">🏪 Registros de Giros Especializados</h2>
+            <select id="sel-otros-vista" style="padding:7px 10px;border-radius:8px;border:1px solid #b6c8d9;font-size:12px;font-weight:700;">
+              <option value="gym">🏋️ Gimnasio</option>
+              <option value="rest">🍽 Restaurante</option>
+              <option value="pap">✂ Papelería</option>
+              <option value="sicar">🔧 Giros SICAR</option>
+            </select>
+          </div>
+          <div class="table-wrap">
+            <table class="siven-table">
+              <thead>
+                <tr>
+                  <th>Sucursal</th>
+                  <th>Tipo</th>
+                  <th>Clave / Folio</th>
+                  <th>Detalle</th>
+                  <th>Actualizado</th>
+                </tr>
+              </thead>
+              <tbody id="tbody-otros"></tbody>
+            </table>
+          </div>
+        </div>
+      </section>
+
+      <!-- ========== TAB 9: WHATSAPP CLIENTES ========== -->
+      <section id="tab-whatsapp" class="tab-panel hidden">
+        <div class="section-card">
+          <div class="section-header">
+            <h2 class="section-title">💬 Conversaciones WhatsApp Clientes</h2>
+          </div>
+          <div class="table-wrap">
+            <table class="siven-table">
+              <thead>
+                <tr>
+                  <th>Sucursal</th>
+                  <th>Cliente / Teléfono</th>
+                  <th>Último Mensaje</th>
+                  <th>Modo</th>
+                  <th>Acción</th>
+                </tr>
+              </thead>
+              <tbody id="tbody-wa"></tbody>
+            </table>
+          </div>
+        </div>
+      </section>
+    </main>
+
+    <!-- Navegación Inferior Móvil -->
+    <nav class="bottom-nav">
+      <button type="button" class="bnav-btn active" data-tab="resumen"><span class="ico">📊</span><span>Resumen</span></button>
+      <button type="button" class="bnav-btn" data-tab="inventario"><span class="ico">📦</span><span>Precios</span></button>
+      <button type="button" class="bnav-btn" data-tab="clientes"><span class="ico">👥</span><span>Clientes</span></button>
+      <button type="button" class="bnav-btn" data-tab="equipo"><span class="ico">🏢</span><span>Equipo</span></button>
+      <button type="button" class="bnav-btn" data-tab="whatsapp"><span class="ico">💬</span><span>Chats</span></button>
+    </nav>
+  </div>
+
+  <!-- ==================== MODALES ==================== -->
+  <!-- Modal Editar Producto -->
+  <div id="modal-edit-prod" class="modal-backdrop hidden">
+    <div class="modal-box">
+      <div class="modal-header">
+        <h3>✏ Editar Producto en Nube</h3>
+        <button type="button" class="modal-close" data-close="modal-edit-prod">✕</button>
+      </div>
+      <form id="form-edit-prod">
+        <input type="hidden" id="ep-id" />
+        <div class="field">
+          <label>Producto</label>
+          <input id="ep-nombre" type="text" required />
+        </div>
+        <div class="grid-2">
+          <div class="field">
+            <label>Precio Compra ($)</label>
+            <input id="ep-compra" type="number" step="0.01" min="0" required />
+          </div>
+          <div class="field">
+            <label>Precio Venta ($)</label>
+            <input id="ep-venta" type="number" step="0.01" min="0" required />
+          </div>
+        </div>
+        <div class="grid-2">
+          <div class="field">
+            <label>Existencia Actual</label>
+            <input id="ep-stock" type="number" step="0.001" required />
+          </div>
+          <div class="field">
+            <label>Stock Mínimo</label>
+            <input id="ep-min" type="number" step="0.01" min="0" required />
+          </div>
+        </div>
+        <div class="field">
+          <label>Estante / Pasillo / Ubicación</label>
+          <input id="ep-ubic" type="text" placeholder="Ej. Pasillo 2 · Estante A" />
+        </div>
+        <button type="submit" class="btn btn-accent btn-block">💾 Guardar Cambios en Supabase</button>
+      </form>
+    </div>
+  </div>
+
+  <!-- Modal Cambio Masivo de Precio -->
+  <div id="modal-mass-price" class="modal-backdrop hidden">
+    <div class="modal-box">
+      <div class="modal-header">
+        <h3>⚡ Actualizar Precio en Varias Sucursales</h3>
+        <button type="button" class="modal-close" data-close="modal-mass-price">✕</button>
+      </div>
+      <form id="form-mass-price">
+        <div class="field">
+          <label>Código de Barras exacto</label>
+          <input id="mp-codigo" type="text" placeholder="Ej. 7501206692462" required />
+        </div>
+        <div class="grid-2">
+          <div class="field">
+            <label>Nuevo Precio Venta ($)</label>
+            <input id="mp-venta" type="number" step="0.01" min="0.01" required />
+          </div>
+          <div class="field">
+            <label>Nuevo Costo (Opcional)</label>
+            <input id="mp-compra" type="number" step="0.01" min="0" placeholder="Dejar vacío para no cambiar" />
+          </div>
+        </div>
+        <div class="hint-box">
+          El cambio se aplicará en todas las sucursales donde exista ese código y bajará automáticamente a las PCs de caja.
+        </div>
+        <button type="submit" class="btn btn-primary btn-block">⚡ Aplicar Precio en Sucursales</button>
+      </form>
+    </div>
+  </div>
+
+  <!-- Modal Escáner con Cámara -->
+  <div id="modal-scanner" class="modal-backdrop hidden">
+    <div class="modal-box">
+      <div class="modal-header">
+        <h3>📷 Escáner de Código de Barras</h3>
+        <button type="button" class="modal-close" id="btn-close-scanner">✕</button>
+      </div>
+      <video id="scanner-video" autoplay playsinline muted></video>
+      <p id="scanner-msg" style="font-size:12px;color:#475569;margin:8px 0 0;text-align:center;">
+        Apunta la cámara al código de barras del producto...
+      </p>
+    </div>
+  </div>
+
+  <!-- Modal Ajustar Puntos Cliente -->
+  <div id="modal-puntos" class="modal-backdrop hidden">
+    <div class="modal-box">
+      <div class="modal-header">
+        <h3>🅿 Ajustar Puntos / Monedero</h3>
+        <button type="button" class="modal-close" data-close="modal-puntos">✕</button>
+      </div>
+      <form id="form-puntos">
+        <input type="hidden" id="pt-id" />
+        <input type="hidden" id="pt-suc-id" />
+        <input type="hidden" id="pt-clave-sync" />
+        <input type="hidden" id="pt-nombre" />
+        <p id="pt-info" style="font-weight:700;color:#071525;margin-top:0;"></p>
+        <div class="grid-2">
+          <div class="field">
+            <label>Sumar/Restar Puntos</label>
+            <input id="pt-delta-pts" type="number" step="0.01" value="0" />
+          </div>
+          <div class="field">
+            <label>Sumar/Restar Monedero ($)</label>
+            <input id="pt-delta-mon" type="number" step="0.01" value="0" />
+          </div>
+        </div>
+        <div class="field">
+          <label>Motivo / Comentario</label>
+          <input id="pt-motivo" type="text" placeholder="Ej. Bonificación de cliente frecuente" required />
+        </div>
+        <button type="submit" class="btn btn-accent btn-block">💾 Aplicar Ajuste</button>
+      </form>
+    </div>
+  </div>
+
+  <!-- Modal Nueva Sucursal -->
+  <div id="modal-nueva-suc" class="modal-backdrop hidden">
+    <div class="modal-box">
+      <div class="modal-header">
+        <h3>🏢 Registrar Nueva Sucursal</h3>
+        <button type="button" class="modal-close" data-close="modal-nueva-suc">✕</button>
+      </div>
+      <form id="form-nueva-suc">
+        <div class="field">
+          <label>Nombre de la Sucursal</label>
+          <input id="ns-nombre" type="text" placeholder="Ej. Sucursal Centro" required />
+        </div>
+        <div class="field">
+          <label>Giro / Tipo de Página</label>
+          <select id="ns-giro">
+            <option>Página Base</option>
+            <option>Abarrotes</option>
+            <option>Farmacia</option>
+            <option>Restaurante</option>
+            <option>Local de Comida</option>
+            <option>Gimnasio</option>
+            <option>Papelería</option>
+            <option>Carnicería / Cremería / Frutería</option>
+            <option>Refaccionaria / Taller</option>
+            <option>Óptica</option>
+            <option>Veterinaria / Pet Shop</option>
+            <option>Electrónica / Celulares</option>
+            <option>Tienda de Ropa</option>
+            <option>Estética / Barbería</option>
+            <option>Lavandería / Tintorería</option>
+            <option>Mueblería / Línea Blanca</option>
+            <option>Licorería / Vinatería</option>
+          </select>
+        </div>
+        <div class="field">
+          <label>Dirección</label>
+          <input id="ns-dir" type="text" placeholder="Calle, número, colonia" />
+        </div>
+        <button type="submit" class="btn btn-primary btn-block">💾 Crear Sucursal</button>
+      </form>
+    </div>
+  </div>
+
+  <!-- Modal Nuevo Empleado -->
+  <div id="modal-nuevo-emp" class="modal-backdrop hidden">
+    <div class="modal-box">
+      <div class="modal-header">
+        <h3>🧑‍💼 Alta de Empleado en Sucursal</h3>
+        <button type="button" class="modal-close" data-close="modal-nuevo-emp">✕</button>
+      </div>
+      <form id="form-nuevo-emp">
+        <div class="field">
+          <label>Sucursal</label>
+          <select id="ne-sucursal" required></select>
+        </div>
+        <div class="grid-2">
+          <div class="field">
+            <label>Usuario de Acceso</label>
+            <input id="ne-usuario" type="text" placeholder="ej. cajero1" required />
+          </div>
+          <div class="field">
+            <label>Rol</label>
+            <select id="ne-rol">
+              <option value="EMPLEADO">EMPLEADO</option>
+              <option value="ADMIN">ADMIN</option>
+              <option value="RESTAURANT">RESTAURANT</option>
+              <option value="GIMNASIO">GIMNASIO</option>
+              <option value="PAPELERIA">PAPELERIA</option>
+            </select>
+          </div>
+        </div>
+        <div class="field">
+          <label>Nombre Completo</label>
+          <input id="ne-nombre" type="text" placeholder="Nombre del empleado" required />
+        </div>
+        <div class="field">
+          <label>Contraseña Inicial</label>
+          <input id="ne-pass" type="text" placeholder="Contraseña para entrar a SIVEN" required />
+        </div>
+        <button type="submit" class="btn btn-accent btn-block">💾 Guardar Empleado</button>
+      </form>
+    </div>
+  </div>
+
+  <!-- Modal Chat WhatsApp -->
+  <div id="modal-wa-chat" class="modal-backdrop hidden">
+    <div class="modal-box">
+      <div class="modal-header">
+        <h3 id="wa-modal-title">💬 Conversación WhatsApp</h3>
+        <button type="button" class="modal-close" data-close="modal-wa-chat">✕</button>
+      </div>
+      <div id="wa-chat-box" class="wa-chat-box"></div>
+      <div style="display:flex;gap:8px;justify-content:space-between;align-items:center;">
+        <button type="button" id="btn-wa-toggle-bot" class="btn btn-warn btn-sm">⏸ Pausar / Reactivar Bot</button>
+        <button type="button" class="btn btn-soft btn-sm" data-close="modal-wa-chat">Cerrar</button>
+      </div>
+    </div>
+  </div>
+
+  <div id="toast" class="toast hidden"></div>
+
+  <script src="./config.js"></script>
+  <script src="./app.js"></script>
+</body>
+</html>

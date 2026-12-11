@@ -1,10 +1,11 @@
-const CACHE_NAME = "siven-admin-pwa-v1.0.0";
+const CACHE_NAME = "siven-movil-pwa-v1.1.0";
 const APP_SHELL = [
   "./",
   "./index.html",
   "./styles.css",
   "./config.js",
   "./app.js",
+  "./conteo.js",
   "./manifest.json",
   "./icons/icon-192.png",
   "./icons/icon-512.png",
@@ -36,12 +37,15 @@ self.addEventListener("fetch", (event) => {
   const req = event.request;
   const url = new URL(req.url);
 
-  // Nunca cachear peticiones a Supabase ni peticiones POST/PATCH/DELETE
-  if (req.method !== "GET" || url.hostname.includes("supabase.co") || url.pathname.includes("/rest/v1/") || url.pathname.includes("/auth/v1/")) {
+  if (
+    req.method !== "GET" ||
+    url.hostname.includes("supabase.co") ||
+    url.pathname.includes("/rest/v1/") ||
+    url.pathname.includes("/auth/v1/")
+  ) {
     return;
   }
 
-  // Estrategia Network-First con respaldo en caché para que siempre recibas actualizaciones rápido
   event.respondWith(
     fetch(req)
       .then((res) => {

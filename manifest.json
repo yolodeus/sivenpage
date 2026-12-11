@@ -1,7 +1,7 @@
 {
-  "name": "SIVEN Admin — Panel Ejecutivo Multisucursal",
-  "short_name": "SIVEN Admin",
-  "description": "Panel móvil de administración para dueños de SIVEN V3: ventas en vivo, inventario, precios, empleados, clientes y sucursales.",
+  "name": "SIVEN Móvil — Panel Admin y Conteo de Mercancía",
+  "short_name": "SIVEN Móvil",
+  "description": "App Web Instalable (PWA) de SIVEN V3: Panel Ejecutivo Multisucursal para Administradores y Terminal de Conteo Ciego con Escáner para Empleados.",
   "start_url": "./index.html",
   "scope": "./",
   "display": "standalone",

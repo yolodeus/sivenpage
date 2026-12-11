@@ -28,6 +28,7 @@ const GIROS_OTROS = new Set([
 ]);
 
 const state = {
+  loginRole: "admin", // "admin" | "empleado"
   authMode: "auth",
   activeTab: "resumen",
   selectedSucursalId: 0,
@@ -45,6 +46,8 @@ const state = {
   papDatos: [],
   girosDatos: [],
   waConvs: [],
+  conteos: [],
+  activeConteo: null,
   liveTimer: null,
   deferredInstallPrompt: null,
   scannerStream: null,
@@ -160,62 +163,117 @@ function initPWA() {
   if (isStandalone) return;
 
   const isIOS = /iphone|ipad|ipod/i.test(navigator.userAgent);
-  window.addEventListener("beforeinstallprompt", (e) => {
-    e.preventDefault();
-    state.deferredInstallPrompt = e;
-    $("install-banner-text").textContent = "📲 Instala SIVEN Admin como App en tu Android (acceso directo en pantalla).";
-    $("btn-install-pwa").classList.remove("hidden");
-    $("install-banner").classList.remove("hidden");
-  });
-
-  if (isIOS && !localStorage.getItem("siven_ios_banner_closed")) {
-    $("install-banner-text").innerHTML = "📲 En iPhone: toca <b>Compartir (⬆)</b> en Safari y elige <b>Agregar a pantalla de inicio</b>.";
-    $("install-banner").classList.remove("hidden");
-  }
-
-  $("btn-install-pwa").addEventListener("click", async () => {
+  const triggerInstall = async () => {
     if (!state.deferredInstallPrompt) return;
     state.deferredInstallPrompt.prompt();
     await state.deferredInstallPrompt.userChoice;
     state.deferredInstallPrompt = null;
     $("install-banner").classList.add("hidden");
+    $("emp-install-banner").classList.add("hidden");
+  };
+
+  window.addEventListener("beforeinstallprompt", (e) => {
+    e.preventDefault();
+    state.deferredInstallPrompt = e;
+    $("install-banner-text").textContent = "📲 Instala SIVEN Móvil como App en tu Android.";
+    $("btn-install-pwa").classList.remove("hidden");
+    $("install-banner").classList.remove("hidden");
+    $("emp-install-text").textContent = "📲 Instala SIVEN Móvil como App para escanear más rápido.";
+    $("btn-emp-install-pwa").classList.remove("hidden");
+    $("emp-install-banner").classList.remove("hidden");
   });
 
-  $("btn-dismiss-install").addEventListener("click", () => {
+  if (isIOS && !localStorage.getItem("siven_ios_banner_closed")) {
+    const iosMsg = "📲 En iPhone: toca <b>Compartir (⬆)</b> en Safari y elige <b>Agregar a pantalla de inicio</b>.";
+    $("install-banner-text").innerHTML = iosMsg;
+    $("install-banner").classList.remove("hidden");
+    $("emp-install-text").innerHTML = iosMsg;
+    $("emp-install-banner").classList.remove("hidden");
+  }
+
+  $("btn-install-pwa").addEventListener("click", triggerInstall);
+  $("btn-emp-install-pwa").addEventListener("click", triggerInstall);
+
+  const dismissInstall = () => {
     localStorage.setItem("siven_ios_banner_closed", "1");
     $("install-banner").classList.add("hidden");
-  });
+    $("emp-install-banner").classList.add("hidden");
+  };
+  $("btn-dismiss-install").addEventListener("click", dismissInstall);
+  $("btn-emp-dismiss-install").addEventListener("click", dismissInstall);
 }
 
-// ==================== LOGIN Y SESIÓN ====================
+// ==================== LOGIN Y SESIÓN (ADMIN Y EMPLEADO) ====================
+function setLoginRole(role) {
+  state.loginRole = role;
+  const isAdmin = role === "admin";
+  $("btn-role-admin").classList.toggle("active", isAdmin);
+  $("btn-role-emp").classList.toggle("active", !isAdmin);
+  $("admin-auth-tabs").classList.toggle("hidden", !isAdmin);
+  $("emp-credentials-box").classList.toggle("hidden", isAdmin);
+
+  // Si config.js ya trae URL y Anon Key prellenados, ocultarlos para el empleado
+  const hideServerForEmp = !isAdmin && window.sivenClient.hasDefaults();
+  $("supabase-fields-box").classList.toggle("hidden", hideServerForEmp);
+  $("inp-sb-url").required = !hideServerForEmp;
+  $("inp-sb-key").required = !hideServerForEmp;
+
+  if (isAdmin) {
+    $("inp-emp-user").required = false;
+    $("inp-emp-pass").required = false;
+    setAuthMode(state.authMode || "auth");
+    $("btn-login-submit").textContent = "👑 Entrar al Panel Ejecutivo";
+  } else {
+    $("auth-credentials-box").classList.add("hidden");
+    $("inp-email").required = false;
+    $("inp-password").required = false;
+    $("inp-emp-user").required = true;
+    $("inp-emp-pass").required = true;
+    $("login-hint").innerHTML =
+      "📱 <b>Modo Empleado:</b> ingresa con tu usuario y contraseña de SIVEN. Solo tendrás acceso al <b>escáner de conteo de mercancía</b> (modo ciego).";
+    $("btn-login-submit").textContent = "📱 Entrar a Conteo de Mercancía";
+  }
+}
+
 function setAuthMode(mode) {
   state.authMode = mode;
   $("btn-mode-auth").classList.toggle("active", mode === "auth");
   $("btn-mode-anon").classList.toggle("active", mode === "anon");
+  if (state.loginRole !== "admin") return;
   $("auth-credentials-box").classList.toggle("hidden", mode !== "auth");
   $("inp-email").required = mode === "auth";
   $("inp-password").required = mode === "auth";
   $("login-hint").innerHTML =
     mode === "auth"
       ? "Usa tu correo y contraseña creados en <b>Supabase → Authentication → Users</b>. Nunca ingreses tu contraseña de PostgreSQL ni la clave <code>service_role</code>."
-      : "Modo rápido para pruebas iniciales antes de activar RLS. En producción te recomendamos activar <code>supabase_seguridad_pwa.sql</code> y usar <b>Login Seguro</b>.";
+      : "Modo rápido para pruebas iniciales antes de activar RLS. En producción activa <code>supabase_seguridad_pwa.sql</code> y usa <b>Login Seguro</b>.";
 }
 
 function showLoginScreen() {
+  if (window.SivenConteoMovil) window.SivenConteoMovil.close();
   $("app-shell").classList.add("hidden");
+  $("employee-shell").classList.add("hidden");
   $("login-screen").classList.remove("hidden");
   $("inp-sb-url").value = window.sivenClient.url || "";
   $("inp-sb-key").value = window.sivenClient.anonKey || "";
   $("inp-email").value = window.sivenClient.authMode === "auth" ? (window.sivenClient.userEmail || "") : "";
-  setAuthMode(window.sivenClient.authMode || "auth");
+  setLoginRole(state.loginRole || "admin");
 }
 
 function showAppShell() {
   $("login-screen").classList.add("hidden");
+  $("employee-shell").classList.add("hidden");
   $("app-shell").classList.remove("hidden");
   $("hdr-user-sub").textContent = window.sivenClient.userEmail || "Administrador";
   setPeriodDays(0, false);
   refreshAllData();
+}
+
+function showEmployeeShell() {
+  $("login-screen").classList.add("hidden");
+  $("app-shell").classList.add("hidden");
+  $("employee-shell").classList.remove("hidden");
+  window.SivenConteoMovil.open();
 }
 
 // ==================== CONSULTA A SUPABASE ====================
@@ -237,7 +295,7 @@ async function refreshAllData() {
   const sucFilter = sid > 0 ? `&sucursal_id=eq.${sid}` : "";
 
   try {
-    const [sucs, ventas, cortes, inv, cli, emps, trasps, waConvs] = await Promise.all([
+    const [sucs, ventas, cortes, inv, cli, emps, trasps, waConvs, conteosRaw] = await Promise.all([
       window.sivenClient.select("sucursales", "select=*&order=id.asc"),
       safeSelect("ventas_sucursales", `select=*&order=id.desc&limit=1500${sucFilter}`),
       safeSelect("cortes_movimientos_sucursales", `select=*&order=id.desc&limit=400${sucFilter}`),
@@ -245,7 +303,8 @@ async function refreshAllData() {
       safeSelect("clientes_sucursales", `select=*&eliminado=eq.false&order=nombre.asc&limit=1000${sucFilter}`),
       safeSelect("usuarios_sucursales", `select=*&eliminado=eq.false&order=sucursal_id.asc,usuario.asc${sucFilter}`),
       safeSelect("traspasos_documentos", "select=*&order=id.desc&limit=200"),
-      safeSelect("whatsapp_conversaciones", `select=*&order=ultimo_mensaje_ts.desc&limit=150${sucFilter}`)
+      safeSelect("whatsapp_conversaciones", `select=*&order=ultimo_mensaje_ts.desc&limit=150${sucFilter}`),
+      safeSelect("giros_datos_nube", `select=*&giro=eq.COMPRAS_AUDITORIA&tipo_registro=eq.AUDITORIA&eliminado=eq.false&order=id.desc&limit=200${sucFilter}`)
     ]);
 
     state.sucursales = Array.isArray(sucs) ? sucs : [];
@@ -256,6 +315,7 @@ async function refreshAllData() {
     state.empleados = emps;
     state.traspasos = trasps;
     state.waConvs = waConvs;
+    state.conteos = conteosRaw;
 
     populateBranchSelectors();
     const vis = applyDynamicGiroTabs();
@@ -354,6 +414,7 @@ function renderEverything() {
   renderKpisAndRanking();
   renderResumenDetalle();
   renderInventario();
+  renderConteosAdmin();
   renderFarmacia();
   renderAbarrotes();
   renderClientes();
@@ -550,6 +611,166 @@ function renderInventario() {
   tbody.querySelectorAll("button[data-edit-prod]").forEach((btn) => {
     btn.addEventListener("click", () => openEditProductModal(Number(btn.dataset.editProd)));
   });
+}
+
+
+// ==================== CONTEOS DE MERCANCÍA (REVISIÓN Y APROBACIÓN ADMIN) ====================
+function renderConteosAdmin() {
+  const tbody = $("tbody-conteos");
+  if (!tbody) return;
+  const rows = state.conteos || [];
+
+  const pendientes = rows.filter((r) => {
+    const d = safeJsonParse(r.datos_json, {});
+    return (d.estado || "PENDIENTE_REVISION") === "PENDIENTE_REVISION";
+  }).length;
+  const chip = $("chip-conteos");
+  if (chip) {
+    chip.textContent = pendientes > 0 ? `📋 Conteos (${pendientes} nuevos)` : "📋 Conteos / Auditorías";
+  }
+
+  if (!rows.length) {
+    tbody.innerHTML = `<tr><td colspan="9" class="empty-state">Todavía no hay conteos enviados desde celulares ni auditorías ciegas.</td></tr>`;
+    return;
+  }
+
+  tbody.innerHTML = rows
+    .map((r) => {
+      const d = safeJsonParse(r.datos_json, {});
+      const est = d.estado || "APLICADO";
+      const badgeCls = est === "APLICADO" ? "badge-ok" : "badge-warn";
+      const estLabel = est === "APLICADO" ? "APLICADO" : "PENDIENTE";
+      const difC = Number(d.dif_costo_total || 0);
+      return `<tr>
+        <td>${esc(sucursalName(r.sucursal_id))}</td>
+        <td><b>${esc(d.folio || r.clave_registro)}</b></td>
+        <td>${esc(d.fecha || r.ultima_actualizacion || "—")}</td>
+        <td>${esc(d.alcance || "General")}</td>
+        <td>${esc(d.usuario || "—")}</td>
+        <td class="num"><span style="color:#dc2626;font-weight:700;">${d.faltantes || 0}</span> / <span style="color:#1d4ed8;font-weight:700;">${d.sobrantes || 0}</span></td>
+        <td class="num"><b>${difC >= 0 ? "+" : ""}${money(difC)}</b></td>
+        <td><span class="badge ${badgeCls}">${estLabel}</span></td>
+        <td><button type="button" class="btn btn-primary btn-sm" data-open-conteo="${r.id}">Ver / Aprobar</button></td>
+      </tr>`;
+    })
+    .join("");
+
+  tbody.querySelectorAll("button[data-open-conteo]").forEach((b) => {
+    b.addEventListener("click", () => openConteoDetailModal(Number(b.dataset.openConteo)));
+  });
+}
+
+function openConteoDetailModal(rowId) {
+  const row = state.conteos.find((x) => Number(x.id) === rowId);
+  if (!row) return;
+  const d = safeJsonParse(row.datos_json, {});
+  state.activeConteo = { row, datos: d };
+
+  $("cd-title").textContent = `📋 Conteo ${d.folio || row.clave_registro} — ${sucursalName(row.sucursal_id)}`;
+  const est = d.estado || "APLICADO";
+  $("cd-meta").innerHTML =
+    `<b>Empleado:</b> ${esc(d.nombre_empleado || d.usuario || "—")} · <b>Zona:</b> ${esc(d.alcance || "General")} · <b>Fecha:</b> ${esc(d.fecha || "—")}<br>` +
+    `<b>Faltantes:</b> ${d.faltantes || 0} · <b>Sobrantes:</b> ${d.sobrantes || 0} · <b>Cuadrados:</b> ${d.cuadrados || 0} · <b>Impacto Costo:</b> ${money(d.dif_costo_total || 0)}` +
+    (d.notas ? `<br><b>Notas del empleado:</b> ${esc(d.notas)}` : "");
+
+  const det = Array.isArray(d.detalle) ? d.detalle : [];
+  $("tbody-cd-det").innerHTML = det.length
+    ? det
+        .map((it) => {
+          const cls =
+            it.estatus === "FALTANTE" ? "badge-danger" :
+            it.estatus === "SOBRANTE" ? "badge-navy" :
+            it.estatus === "NO_EN_CATALOGO" ? "badge-warn" : "badge-ok";
+          const difVal = Number(it.diferencia || 0);
+          return `<tr>
+            <td><b>${esc(it.nombre || it.codigo)}</b><div style="font-size:11px;color:#64748b;"><code>${esc(it.codigo)}</code>${it.localizacion ? ` · ${esc(it.localizacion)}` : ""}</div></td>
+            <td class="num"><b>${Number(it.contado || 0)}</b></td>
+            <td class="num">${Number(it.teorico || 0)}</td>
+            <td class="num"><b>${difVal > 0 ? "+" : ""}${difVal}</b></td>
+            <td class="num">${money(it.dif_costo || 0)}</td>
+            <td><span class="badge ${cls}">${esc(it.estatus || "")}</span></td>
+          </tr>`;
+        })
+        .join("")
+    : `<tr><td colspan="6" class="empty-state">Este registro solo contiene resumen (sin partidas detalladas).</td></tr>`;
+
+  const btnAp = $("btn-cd-aprobar");
+  const puedeAplicar = est !== "APLICADO" && det.length > 0;
+  btnAp.classList.toggle("hidden", !puedeAplicar);
+  $("modal-conteo-det").classList.remove("hidden");
+}
+
+async function aprobarYAplicarConteo() {
+  if (!state.activeConteo) return;
+  const { row, datos } = state.activeConteo;
+  const det = Array.isArray(datos.detalle) ? datos.detalle : [];
+  const aplicables = det.filter((x) => x.estatus !== "NO_EN_CATALOGO");
+  if (!aplicables.length) return;
+
+  if (
+    !window.confirm(
+      `¿Aprobar el conteo ${datos.folio} y actualizar el stock real de ${aplicables.length} producto(s) en ${sucursalName(row.sucursal_id)}?\n\nLas PCs de caja de esa sucursal descargarán el nuevo stock automáticamente.`
+    )
+  ) {
+    return;
+  }
+
+  const btn = $("btn-cd-aprobar");
+  btn.disabled = true;
+  btn.textContent = "⏳ Aplicando ajustes...";
+
+  try {
+    const ahora = nowISOFull();
+    for (const it of aplicables) {
+      await window.sivenClient.update(
+        "inventario_sucursales",
+        `sucursal_id=eq.${row.sucursal_id}&codigo_barras=eq.${encodeURIComponent(it.codigo)}`,
+        {
+          existencia: Number(it.contado || 0),
+          actualizado_por_admin: true,
+          ultima_actualizacion: ahora
+        }
+      );
+    }
+
+    datos.estado = "APLICADO";
+    datos.aprobado_por = window.sivenClient.userEmail || "ADMIN";
+    datos.fecha_aprobacion = ahora;
+
+    await window.sivenClient.update("giros_datos_nube", `id=eq.${row.id}`, {
+      datos_json: JSON.stringify(datos),
+      ultima_actualizacion: ahora
+    });
+
+    $("modal-conteo-det").classList.add("hidden");
+    toast(`✅ Stock ajustado en ${aplicables.length} producto(s).`);
+    refreshAllData();
+  } catch (err) {
+    toast(`⚠ Error al aplicar ajustes: ${err.message}`);
+  } finally {
+    btn.disabled = false;
+    btn.textContent = "✔ Aprobar y Aplicar Ajustes al Stock";
+  }
+}
+
+function exportConteoDetailCsv() {
+  if (!state.activeConteo) return;
+  const { datos } = state.activeConteo;
+  const det = Array.isArray(datos.detalle) ? datos.detalle : [];
+  const lines = ['"Codigo","Producto","Estante","Contado","Teorico","Diferencia","Impacto Costo","Estatus"'];
+  for (const it of det) {
+    const row = [
+      it.codigo, it.nombre, it.localizacion || "", it.contado, it.teorico, it.diferencia, it.dif_costo, it.estatus
+    ].map((v) => `"${String(v == null ? "" : v).split('"').join('""')}"`);
+    lines.push(row.join(","));
+  }
+  const blob = new Blob(["\uFEFF" + lines.join("\r\n")], { type: "text/csv;charset=utf-8;" });
+  const a = document.createElement("a");
+  a.href = URL.createObjectURL(blob);
+  a.download = `SIVEN_Conteo_${datos.folio || "auditoria"}.csv`;
+  a.click();
+  URL.revokeObjectURL(a.href);
+  toast("📗 Detalle del conteo exportado a CSV.");
 }
 
 function renderFarmacia() {
@@ -1071,7 +1292,7 @@ function exportActiveTabCsv() {
   table.querySelectorAll("tr").forEach((tr) => {
     const cols = [];
     tr.querySelectorAll("th, td").forEach((cell) => {
-      const txt = cell.innerText.replace(/\s+/g, " ").trim().replace(/"/g, '""');
+      const txt = cell.innerText.replace(/\s+/g, " ").trim().split('"').join('""');
       cols.push(`"${txt}"`);
     });
     if (cols.length) rows.push(cols.join(","));
@@ -1113,6 +1334,8 @@ function setPeriodDays(days, triggerFetch = true) {
 }
 
 function bindEvents() {
+  $("btn-role-admin").addEventListener("click", () => setLoginRole("admin"));
+  $("btn-role-emp").addEventListener("click", () => setLoginRole("empleado"));
   $("btn-mode-auth").addEventListener("click", () => setAuthMode("auth"));
   $("btn-mode-anon").addEventListener("click", () => setAuthMode("anon"));
 
@@ -1121,32 +1344,44 @@ function bindEvents() {
     const errBox = $("login-error");
     errBox.classList.add("hidden");
     const btn = $("btn-login-submit");
+    const prevTxt = btn.textContent;
     btn.disabled = true;
     btn.textContent = "Conectando...";
 
     try {
-      const url = $("inp-sb-url").value.trim();
-      const key = $("inp-sb-key").value.trim();
-      if (state.authMode === "auth") {
-        await window.sivenClient.signInWithPassword(url, key, $("inp-email").value.trim(), $("inp-password").value);
+      const url = $("inp-sb-url").value.trim() || window.sivenClient.url;
+      const key = $("inp-sb-key").value.trim() || window.sivenClient.anonKey;
+
+      if (state.loginRole === "empleado") {
+        await window.sivenClient.signInEmployee(url, key, $("inp-emp-user").value.trim(), $("inp-emp-pass").value);
+        showEmployeeShell();
       } else {
-        await window.sivenClient.connectWithAnonOnly(url, key);
+        if (state.authMode === "auth") {
+          await window.sivenClient.signInAdminWithPassword(url, key, $("inp-email").value.trim(), $("inp-password").value);
+        } else {
+          await window.sivenClient.connectAdminAnon(url, key);
+        }
+        showAppShell();
       }
-      showAppShell();
     } catch (err) {
       errBox.textContent = `⚠ ${err.message}`;
       errBox.classList.remove("hidden");
     } finally {
       btn.disabled = false;
-      btn.textContent = "Entrar al Panel Ejecutivo";
+      btn.textContent = prevTxt;
     }
   });
 
-  $("btn-logout").addEventListener("click", () => {
+  const handleLogout = () => {
     clearInterval(state.liveTimer);
+    if (window.SivenConteoMovil) window.SivenConteoMovil.close();
     window.sivenClient.signOut();
     showLoginScreen();
-  });
+  };
+  $("btn-logout").addEventListener("click", handleLogout);
+  $("btn-emp-logout").addEventListener("click", handleLogout);
+  $("btn-cd-aprobar").addEventListener("click", aprobarYAplicarConteo);
+  $("btn-cd-csv").addEventListener("click", exportConteoDetailCsv);
 
   $("btn-refresh-top").addEventListener("click", refreshAllData);
   $("btn-export-csv").addEventListener("click", exportActiveTabCsv);
@@ -1201,8 +1436,10 @@ function bindEvents() {
 document.addEventListener("DOMContentLoaded", () => {
   initPWA();
   bindEvents();
-  if (window.sivenClient.isConfigured()) {
+  if (window.sivenClient.isAdminLoggedIn()) {
     showAppShell();
+  } else if (window.sivenClient.isEmployeeLoggedIn()) {
+    showEmployeeShell();
   } else {
     showLoginScreen();
   }

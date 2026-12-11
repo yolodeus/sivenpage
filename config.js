@@ -1,16 +1,25 @@
 /**
- * config.js — Conexión segura de SIVEN Admin PWA con Supabase (Auth + REST API).
+ * config.js — Conexión segura de SIVEN Móvil PWA con Supabase (Admin + Empleado Conteo).
  *
- * IMPORTANTE DE SEGURIDAD:
- * - Nunca guardes aquí la URI de PostgreSQL ni la clave service_role.
- * - Usa únicamente la URL del proyecto (https://xxxx.supabase.co) y la Publishable / Anon Key,
- *   junto con inicio de sesión de usuario (Supabase Auth) + RLS activado con supabase_seguridad_pwa.sql.
+ * MODOS DE SESIÓN:
+ * 1) ADMINISTRADOR ("admin"):
+ *    - Usa Supabase Auth (correo + contraseña) o modo Anon rápido.
+ *    - Accede a todo el Panel Ejecutivo Multisucursal y a la revisión/aprobación de conteos.
+ *
+ * 2) EMPLEADO ("empleado"):
+ *    - Inicia sesión con su usuario y contraseña de `usuarios_sucursales` (los mismos de SIVEN).
+ *    - Usa funciones RPC seguras (`SECURITY DEFINER`) en Supabase para:
+ *        a) Validar acceso sin exponer contraseñas.
+ *        b) Descargar ÚNICAMENTE el catálogo ciego de su sucursal (SIN stock teórico ni precios).
+ *        c) Enviar su conteo físico al dueño sin ver diferencias ni dinero.
+ *    - Si aún no has ejecutado `supabase_seguridad_pwa.sql`, hace respaldo automático por REST
+ *      manteniendo la pantalla 100% ciega para el empleado.
  */
 
-const STORAGE_KEY_CFG = "siven_admin_pwa_cfg_v1";
+const STORAGE_KEY_CFG = "siven_movil_pwa_cfg_v1_1";
 
-// Opcional: si publicas la PWA solo para tu negocio, puedes prellenar URL y Anon Key aquí
-// para no escribirlos en cada celular (el dueño solo pondrá su correo y contraseña).
+// Opcional: si publicas la PWA solo para tu negocio, prellena tu URL y Anon Key aquí.
+// Así tus empleados NO verán ni tendrán que escribir claves técnicas: solo su usuario y contraseña.
 window.SIVEN_PWA_DEFAULTS = {
   supabaseUrl: "",
   supabaseAnonKey: ""
@@ -20,10 +29,12 @@ class SivenSupabaseClient {
   constructor() {
     this.url = "";
     this.anonKey = "";
+    this.sessionType = ""; // "admin" | "empleado" | ""
+    this.authMode = "auth"; // "auth" | "anon" (para admin)
     this.accessToken = "";
     this.refreshToken = "";
     this.userEmail = "";
-    this.authMode = "auth"; // "auth" (recomendado) | "anon" (pruebas sin RLS)
+    this.empSession = null; // { usuario, password, nombre_completo, rol, sucursal_id, sucursal_nombre, tipo_pagina, viaRpc }
     this.loadFromStorage();
   }
 
@@ -34,10 +45,12 @@ class SivenSupabaseClient {
         const d = JSON.parse(raw);
         this.url = (d.url || "").trim().replace(/\/+$/, "");
         this.anonKey = (d.anonKey || "").trim();
+        this.sessionType = d.sessionType || "";
+        this.authMode = d.authMode || "auth";
         this.accessToken = d.accessToken || "";
         this.refreshToken = d.refreshToken || "";
         this.userEmail = d.userEmail || "";
-        this.authMode = d.authMode || "auth";
+        this.empSession = d.empSession || null;
       }
     } catch (_e) {}
 
@@ -55,24 +68,37 @@ class SivenSupabaseClient {
       JSON.stringify({
         url: this.url,
         anonKey: this.anonKey,
+        sessionType: this.sessionType,
+        authMode: this.authMode,
         accessToken: this.accessToken,
         refreshToken: this.refreshToken,
         userEmail: this.userEmail,
-        authMode: this.authMode
+        empSession: this.empSession
       })
     );
   }
 
-  isConfigured() {
-    if (!this.url || !this.anonKey) return false;
-    if (this.authMode === "auth") {
-      return Boolean(this.accessToken);
-    }
-    return true;
+  hasDefaults() {
+    return Boolean(
+      (window.SIVEN_PWA_DEFAULTS.supabaseUrl || "").trim() &&
+      (window.SIVEN_PWA_DEFAULTS.supabaseAnonKey || "").trim()
+    );
   }
 
-  getHeaders(extra = {}) {
-    const bearer = this.authMode === "auth" && this.accessToken ? this.accessToken : this.anonKey;
+  isAdminLoggedIn() {
+    if (!this.url || !this.anonKey || this.sessionType !== "admin") return false;
+    return this.authMode === "auth" ? Boolean(this.accessToken) : true;
+  }
+
+  isEmployeeLoggedIn() {
+    return Boolean(this.url && this.anonKey && this.sessionType === "empleado" && this.empSession && this.empSession.usuario);
+  }
+
+  getHeaders(extra = {}, forceAnon = false) {
+    const bearer =
+      !forceAnon && this.sessionType === "admin" && this.authMode === "auth" && this.accessToken
+        ? this.accessToken
+        : this.anonKey;
     return Object.assign(
       {
         apikey: this.anonKey,
@@ -84,7 +110,8 @@ class SivenSupabaseClient {
     );
   }
 
-  async signInWithPassword(url, anonKey, email, password) {
+  // ==================== LOGIN ADMINISTRADOR ====================
+  async signInAdminWithPassword(url, anonKey, email, password) {
     const cleanUrl = (url || "").trim().replace(/\/+$/, "");
     const cleanKey = (anonKey || "").trim();
     if (!cleanUrl || !cleanKey) throw new Error("Ingresa la URL de Supabase y la Anon Key.");
@@ -92,13 +119,9 @@ class SivenSupabaseClient {
 
     const res = await fetch(`${cleanUrl}/auth/v1/token?grant_type=password`, {
       method: "POST",
-      headers: {
-        apikey: cleanKey,
-        "Content-Type": "application/json"
-      },
+      headers: { apikey: cleanKey, "Content-Type": "application/json" },
       body: JSON.stringify({ email: email.trim(), password })
     });
-
     const data = await res.json().catch(() => ({}));
     if (!res.ok) {
       throw new Error(data.error_description || data.msg || data.message || `Error de autenticación (${res.status})`);
@@ -106,40 +129,265 @@ class SivenSupabaseClient {
 
     this.url = cleanUrl;
     this.anonKey = cleanKey;
+    this.sessionType = "admin";
+    this.authMode = "auth";
     this.accessToken = data.access_token || "";
     this.refreshToken = data.refresh_token || "";
     this.userEmail = (data.user && data.user.email) || email.trim();
-    this.authMode = "auth";
+    this.empSession = null;
     this.saveToStorage();
     return data;
   }
 
-  async connectWithAnonOnly(url, anonKey) {
+  async connectAdminAnon(url, anonKey) {
     const cleanUrl = (url || "").trim().replace(/\/+$/, "");
     const cleanKey = (anonKey || "").trim();
     if (!cleanUrl || !cleanKey) throw new Error("Ingresa la URL de Supabase y la Anon Key.");
 
     this.url = cleanUrl;
     this.anonKey = cleanKey;
+    this.sessionType = "admin";
+    this.authMode = "anon";
     this.accessToken = "";
     this.refreshToken = "";
-    this.userEmail = "Modo Anon (Sin Auth)";
-    this.authMode = "anon";
+    this.userEmail = "Admin (Modo Rápido)";
+    this.empSession = null;
 
-    // Validar conexión consultando sucursales
     await this.select("sucursales", "select=id,nombre&limit=1");
     this.saveToStorage();
     return true;
   }
 
+  // ==================== LOGIN EMPLEADO (SOLO CONTEO TIPO OXXO) ====================
+  async signInEmployee(url, anonKey, usuario, password) {
+    const cleanUrl = (url || "").trim().replace(/\/+$/, "");
+    const cleanKey = (anonKey || "").trim();
+    const usr = (usuario || "").trim();
+    const pwd = (password || "").trim();
+    if (!cleanUrl || !cleanKey) throw new Error("Falta la URL de Supabase o la Anon Key.");
+    if (!usr || !pwd) throw new Error("Ingresa tu usuario y contraseña de empleado.");
+
+    this.url = cleanUrl;
+    this.anonKey = cleanKey;
+
+    // 1. Intentar primero mediante función RPC segura (funciona con RLS activado)
+    try {
+      const resRpc = await fetch(`${cleanUrl}/rest/v1/rpc/siven_pwa_login_empleado`, {
+        method: "POST",
+        headers: this.getHeaders({}, true),
+        body: JSON.stringify({ p_usuario: usr, p_password: pwd })
+      });
+      if (resRpc.ok) {
+        const data = await resRpc.json();
+        if (!data || !data.ok) {
+          throw new Error((data && data.mensaje) || "Usuario o contraseña incorrectos.");
+        }
+        this.sessionType = "empleado";
+        this.accessToken = "";
+        this.refreshToken = "";
+        this.empSession = {
+          usuario: data.usuario,
+          password: pwd,
+          nombre_completo: data.nombre_completo || data.usuario,
+          rol: data.rol || "EMPLEADO",
+          sucursal_id: Number(data.sucursal_id),
+          sucursal_nombre: data.sucursal_nombre || `Sucursal #${data.sucursal_id}`,
+          tipo_pagina: data.tipo_pagina || "Página Base",
+          viaRpc: true
+        };
+        this.saveToStorage();
+        return this.empSession;
+      }
+      // Si el error NO es 404 (ej. 401/403), continuar al fallback o propagar
+      if (resRpc.status !== 404) {
+        const errJ = await resRpc.json().catch(() => ({}));
+        if (errJ.code && errJ.code !== "PGRST202") {
+          throw new Error(errJ.message || `Error HTTP ${resRpc.status}`);
+        }
+      }
+    } catch (e) {
+      if (e.message && !e.message.includes("PGRST202") && !e.message.includes("404") && e.message.includes("incorrectos")) {
+        throw e;
+      }
+    }
+
+    // 2. Respaldo directo (si aún no se ejecuta supabase_seguridad_pwa.sql)
+    const rows = await this.request(
+      `usuarios_sucursales?select=id,sucursal_id,usuario,password,rol,nombre_completo,activo,eliminado&usuario=ilike.${encodeURIComponent(usr)}&eliminado=eq.false`,
+      { method: "GET", forceAnon: true }
+    );
+    const match = (rows || []).find(
+      (r) => String(r.usuario || "").trim().toLowerCase() === usr.toLowerCase() && String(r.password || "") === pwd && r.activo !== false
+    );
+    if (!match) {
+      throw new Error("Usuario o contraseña incorrectos, o empleado desactivado.");
+    }
+    const sucs = await this.request(
+      `sucursales?select=id,nombre,tipo_pagina&id=eq.${match.sucursal_id}`,
+      { method: "GET", forceAnon: true }
+    );
+    const suc = (sucs && sucs[0]) || { id: match.sucursal_id, nombre: `Sucursal #${match.sucursal_id}`, tipo_pagina: "Página Base" };
+
+    this.sessionType = "empleado";
+    this.accessToken = "";
+    this.refreshToken = "";
+    this.empSession = {
+      usuario: match.usuario,
+      password: pwd,
+      nombre_completo: match.nombre_completo || match.usuario,
+      rol: match.rol || "EMPLEADO",
+      sucursal_id: Number(match.sucursal_id),
+      sucursal_nombre: suc.nombre,
+      tipo_pagina: suc.tipo_pagina || "Página Base",
+      viaRpc: false
+    };
+    this.saveToStorage();
+    return this.empSession;
+  }
+
+  async fetchBlindCatalogForEmployee() {
+    if (!this.empSession) throw new Error("Sesión de empleado no activa.");
+    const emp = this.empSession;
+    if (emp.viaRpc) {
+      const res = await fetch(`${this.url}/rest/v1/rpc/siven_pwa_catalogo_conteo`, {
+        method: "POST",
+        headers: this.getHeaders({}, true),
+        body: JSON.stringify({ p_usuario: emp.usuario, p_password: emp.password })
+      });
+      if (!res.ok) {
+        const err = await res.json().catch(() => ({}));
+        throw new Error(err.message || `Error HTTP ${res.status} al descargar catálogo.`);
+      }
+      const data = await res.json();
+      return Array.isArray(data) ? data : [];
+    }
+
+    // Respaldo directo: pedir ÚNICAMENTE campos ciegos (sin existencia ni precios)
+    return this.request(
+      `inventario_sucursales?select=codigo_barras,clave_alterna,nombre,departamento,categoria,localizacion,unidad_venta,es_granel&sucursal_id=eq.${emp.sucursal_id}&eliminado=eq.false&es_servicio=eq.false&order=nombre.asc&limit=5000`,
+      { method: "GET", forceAnon: true }
+    );
+  }
+
+  async submitBlindCountFromEmployee(alcance, notas, itemsContados) {
+    if (!this.empSession) throw new Error("Sesión de empleado no activa.");
+    const emp = this.empSession;
+
+    if (emp.viaRpc) {
+      const res = await fetch(`${this.url}/rest/v1/rpc/siven_pwa_enviar_conteo`, {
+        method: "POST",
+        headers: this.getHeaders({}, true),
+        body: JSON.stringify({
+          p_usuario: emp.usuario,
+          p_password: emp.password,
+          p_alcance: alcance || "Conteo General",
+          p_notas: notas || "",
+          p_items: itemsContados
+        })
+      });
+      if (!res.ok) {
+        const err = await res.json().catch(() => ({}));
+        throw new Error(err.message || `Error HTTP ${res.status} al enviar conteo.`);
+      }
+      const data = await res.json();
+      if (!data || !data.ok) throw new Error((data && data.mensaje) || "No se pudo guardar el conteo.");
+      return data;
+    }
+
+    // Respaldo directo (sin RPC): calcula diferencias de forma oculta y guarda en giros_datos_nube
+    const invRows = await this.request(
+      `inventario_sucursales?select=codigo_barras,nombre,localizacion,existencia,precio_compra,precio_venta&sucursal_id=eq.${emp.sucursal_id}&eliminado=eq.false&limit=5000`,
+      { method: "GET", forceAnon: true }
+    );
+    const invMap = {};
+    for (const r of invRows || []) {
+      invMap[String(r.codigo_barras || "").trim().toLowerCase()] = r;
+    }
+
+    let faltantes = 0, sobrantes = 0, cuadrados = 0, difCosto = 0, difVenta = 0, totalPiezas = 0;
+    const detalle = [];
+
+    for (const it of itemsContados) {
+      const cod = String(it.codigo || "").trim();
+      const contado = Math.round(Number(it.cantidad || 0) * 1000) / 1000;
+      totalPiezas += contado;
+      const ref = invMap[cod.toLowerCase()];
+      const teorico = ref ? Number(ref.existencia || 0) : 0;
+      const cu = ref ? Number(ref.precio_compra || 0) : 0;
+      const pv = ref ? Number(ref.precio_venta || 0) : 0;
+      const dif = Math.round((contado - teorico) * 1000) / 1000;
+      const impC = Math.round(dif * cu * 100) / 100;
+      const impV = Math.round(dif * pv * 100) / 100;
+      difCosto = Math.round((difCosto + impC) * 100) / 100;
+      difVenta = Math.round((difVenta + impV) * 100) / 100;
+
+      let estatus = "CUADRADO";
+      if (!ref) estatus = "NO_EN_CATALOGO";
+      else if (Math.abs(dif) < 0.001) { estatus = "CUADRADO"; cuadrados++; }
+      else if (dif < 0) { estatus = "FALTANTE"; faltantes++; }
+      else { estatus = "SOBRANTE"; sobrantes++; }
+
+      detalle.push({
+        codigo: cod,
+        nombre: (ref && ref.nombre) || it.nombre || cod,
+        localizacion: (ref && ref.localizacion) || it.localizacion || "",
+        contado,
+        teorico,
+        diferencia: dif,
+        dif_costo: impC,
+        dif_venta: impV,
+        estatus
+      });
+    }
+
+    const now = new Date();
+    const pad = (n) => String(n).padStart(2, "0");
+    const fechaIso = `${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())} ${pad(now.getHours())}:${pad(now.getMinutes())}:${pad(now.getSeconds())}`;
+    const folio = `CNT-MOV-${now.getTime().toString().slice(-6)}`;
+
+    const payloadJson = {
+      folio,
+      fecha: fechaIso.slice(0, 16),
+      alcance: alcance || "Conteo Móvil",
+      usuario: String(emp.usuario || "EMPLEADO").toUpperCase(),
+      nombre_empleado: emp.nombre_completo || emp.usuario,
+      origen: "PWA_MOVIL",
+      estado: "PENDIENTE_REVISION",
+      notas: notas || "",
+      faltantes,
+      sobrantes,
+      cuadrados,
+      dif_costo_total: difCosto,
+      dif_venta_total: difVenta,
+      total_skus: detalle.length,
+      total_piezas: Math.round(totalPiezas * 1000) / 1000,
+      detalle
+    };
+
+    await this.request("giros_datos_nube?on_conflict=sucursal_id,giro,tipo_registro,clave_registro", {
+      method: "POST",
+      forceAnon: true,
+      headers: { Prefer: "resolution=merge-duplicates,return=minimal" },
+      body: {
+        sucursal_id: emp.sucursal_id,
+        giro: "COMPRAS_AUDITORIA",
+        tipo_registro: "AUDITORIA",
+        clave_registro: folio,
+        datos_json: JSON.stringify(payloadJson),
+        eliminado: false,
+        ultima_actualizacion: fechaIso
+      }
+    });
+
+    return { ok: true, folio, total_skus: detalle.length, total_piezas: payloadJson.total_piezas };
+  }
+
+  // ==================== REFRESH / LOGOUT / REST ====================
   async refreshSessionIfNeeded() {
-    if (this.authMode !== "auth" || !this.refreshToken) return false;
+    if (this.sessionType !== "admin" || this.authMode !== "auth" || !this.refreshToken) return false;
     const res = await fetch(`${this.url}/auth/v1/token?grant_type=refresh_token`, {
       method: "POST",
-      headers: {
-        apikey: this.anonKey,
-        "Content-Type": "application/json"
-      },
+      headers: { apikey: this.anonKey, "Content-Type": "application/json" },
       body: JSON.stringify({ refresh_token: this.refreshToken })
     });
     if (!res.ok) return false;
@@ -154,20 +402,22 @@ class SivenSupabaseClient {
   }
 
   signOut() {
+    this.sessionType = "";
     this.accessToken = "";
     this.refreshToken = "";
     this.userEmail = "";
+    this.empSession = null;
     this.saveToStorage();
   }
 
   async request(path, options = {}, retried = false) {
     const res = await fetch(`${this.url}/rest/v1/${path}`, {
       method: options.method || "GET",
-      headers: this.getHeaders(options.headers || {}),
+      headers: this.getHeaders(options.headers || {}, Boolean(options.forceAnon)),
       body: options.body !== undefined ? JSON.stringify(options.body) : undefined
     });
 
-    if (res.status === 401 && !retried && this.authMode === "auth" && this.refreshToken) {
+    if (res.status === 401 && !retried && this.sessionType === "admin" && this.authMode === "auth" && this.refreshToken) {
       const ok = await this.refreshSessionIfNeeded();
       if (ok) return this.request(path, options, true);
     }
@@ -202,15 +452,6 @@ class SivenSupabaseClient {
     return this.request(`${table}?${filterQuery}`, {
       method: "PATCH",
       headers: { Prefer: "return=representation" },
-      body: payload
-    });
-  }
-
-  upsert(table, payload, onConflict = "") {
-    const q = onConflict ? `?on_conflict=${encodeURIComponent(onConflict)}` : "";
-    return this.request(`${table}${q}`, {
-      method: "POST",
-      headers: { Prefer: "resolution=merge-duplicates,return=representation" },
       body: payload
     });
   }

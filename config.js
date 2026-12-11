@@ -35,6 +35,9 @@ class SivenSupabaseClient {
     this.accessToken = "";
     this.refreshToken = "";
     this.userEmail = "";
+    this.savedAdminEmail = "";
+    this.savedEmpUser = "";
+    this.lastRole = "admin"; // "admin" | "empleado"
     this.empSession = null; // { usuario, password, nombre_completo, rol, sucursal_id, sucursal_nombre, tipo_pagina, viaRpc }
     this.loadFromStorage();
   }
@@ -52,6 +55,9 @@ class SivenSupabaseClient {
         this.accessToken = d.accessToken || "";
         this.refreshToken = d.refreshToken || "";
         this.userEmail = d.userEmail || "";
+        this.savedAdminEmail = (d.savedAdminEmail || "").trim();
+        this.savedEmpUser = (d.savedEmpUser || "").trim();
+        this.lastRole = d.lastRole === "empleado" ? "empleado" : "admin";
         this.empSession = d.empSession || null;
       }
     } catch (_e) {}
@@ -76,6 +82,9 @@ class SivenSupabaseClient {
         accessToken: this.accessToken,
         refreshToken: this.refreshToken,
         userEmail: this.userEmail,
+        savedAdminEmail: this.savedAdminEmail,
+        savedEmpUser: this.savedEmpUser,
+        lastRole: this.lastRole,
         empSession: this.empSession
       })
     );
@@ -118,6 +127,8 @@ class SivenSupabaseClient {
       this.accessToken = "";
       this.refreshToken = "";
       this.userEmail = "";
+      this.savedAdminEmail = "";
+      this.savedEmpUser = "";
       this.empSession = null;
     }
     this.saveToStorage();
@@ -132,6 +143,9 @@ class SivenSupabaseClient {
     this.accessToken = "";
     this.refreshToken = "";
     this.userEmail = "";
+    this.savedAdminEmail = "";
+    this.savedEmpUser = "";
+    this.lastRole = "admin";
     this.empSession = null;
     this.saveToStorage();
   }
@@ -217,6 +231,8 @@ class SivenSupabaseClient {
     this.accessToken = data.access_token || "";
     this.refreshToken = data.refresh_token || "";
     this.userEmail = (data.user && data.user.email) || email.trim();
+    this.savedAdminEmail = this.userEmail;
+    this.lastRole = "admin";
     this.empSession = null;
     this.saveToStorage();
     return data;
@@ -234,6 +250,7 @@ class SivenSupabaseClient {
     this.accessToken = "";
     this.refreshToken = "";
     this.userEmail = "Admin (Modo Rápido)";
+    this.lastRole = "admin";
     this.empSession = null;
 
     await this.select("sucursales", "select=id,nombre&limit=1");
@@ -241,7 +258,7 @@ class SivenSupabaseClient {
     return true;
   }
 
-  // ==================== LOGIN EMPLEADO (SOLO CONTEO TIPO OXXO) ====================
+  // ==================== LOGIN EMPLEADO (CONTEO DE MERCANCÍA SIVEN) ====================
   async signInEmployee(url, anonKey, usuario, password) {
     const cleanUrl = (url || "").trim().replace(/\/+$/, "");
     const cleanKey = (anonKey || "").trim();
@@ -278,6 +295,8 @@ class SivenSupabaseClient {
           tipo_pagina: data.tipo_pagina || "Página Base",
           viaRpc: true
         };
+        this.savedEmpUser = String(data.usuario || usr).trim();
+        this.lastRole = "empleado";
         this.saveToStorage();
         return this.empSession;
       }
@@ -324,6 +343,8 @@ class SivenSupabaseClient {
       tipo_pagina: suc.tipo_pagina || "Página Base",
       viaRpc: false
     };
+    this.savedEmpUser = String(match.usuario || usr).trim();
+    this.lastRole = "empleado";
     this.saveToStorage();
     return this.empSession;
   }

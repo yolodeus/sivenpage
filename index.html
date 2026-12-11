@@ -41,7 +41,7 @@
         </button>
         <button type="button" id="btn-role-emp" class="role-card-btn">
           📱 Empleado
-          <small>Solo conteo tipo OXXO</small>
+          <small>Conteo de mercancía</small>
         </button>
       </div>
 
@@ -79,7 +79,14 @@
 
         <!-- Credenciales de Administrador -->
         <div id="auth-credentials-box">
-          <div class="field">
+          <div id="saved-admin-box" class="saved-account-box hidden">
+            <div style="min-width:0;">
+              <div class="saved-account-label">📧 Correo de Administrador</div>
+              <div id="saved-admin-email-txt" class="saved-account-val"></div>
+            </div>
+            <button type="button" id="btn-edit-admin-email" class="btn btn-soft btn-sm" style="flex-shrink:0;">Cambiar</button>
+          </div>
+          <div id="admin-email-field" class="field">
             <label for="inp-email">Correo del Administrador</label>
             <input id="inp-email" type="email" placeholder="dueno@tunegocio.com" autocomplete="username" />
           </div>
@@ -91,7 +98,14 @@
 
         <!-- Credenciales de Empleado (usuarios_sucursales de SIVEN) -->
         <div id="emp-credentials-box" class="hidden">
-          <div class="field">
+          <div id="saved-emp-box" class="saved-account-box hidden">
+            <div style="min-width:0;">
+              <div class="saved-account-label">👤 Usuario de Empleado</div>
+              <div id="saved-emp-user-txt" class="saved-account-val"></div>
+            </div>
+            <button type="button" id="btn-edit-emp-user" class="btn btn-soft btn-sm" style="flex-shrink:0;">Cambiar</button>
+          </div>
+          <div id="emp-user-field" class="field">
             <label for="inp-emp-user">Usuario de Empleado (SIVEN)</label>
             <input id="inp-emp-user" type="text" placeholder="Ej. cajero1" autocomplete="username" />
           </div>
@@ -112,7 +126,7 @@
     </div>
   </section>
 
-  <!-- ==================== 2. SHELL EXCLUSIVO DE EMPLEADO (CONTEO TIPO OXXO) ==================== -->
+  <!-- ==================== 2. SHELL EXCLUSIVO DE EMPLEADO (CONTEO DE MERCANCÍA) ==================== -->
   <div id="employee-shell" class="hidden">
     <header class="app-header">
       <div class="header-row">
@@ -163,7 +177,7 @@
         </div>
       </section>
 
-      <!-- Escáner Continuo tipo Handheld OXXO -->
+      <!-- Escáner Continuo de Códigos de Barras -->
       <section class="section-card">
         <div class="mode-toggle-row">
           <button type="button" id="btn-scan-mode-rapid" class="scan-mode-btn active">⚡ Escaneo +1 (Rápido)</button>
@@ -192,7 +206,7 @@
         <div id="emp-search-results" class="search-results-dropdown hidden"></div>
       </section>
 
-      <!-- Tarjeta Grande del Último Artículo Escaneado (como pantalla de terminal OXXO) -->
+      <!-- Tarjeta Grande del Último Artículo Escaneado -->
       <section id="emp-last-card" class="last-scanned-card hidden">
         <div class="last-scanned-label">✅ ÚLTIMO ARTÍCULO ESCANEADO</div>
         <div id="emp-last-name" class="last-scanned-name">—</div>
@@ -710,7 +724,7 @@
               <option value="gym">🏋️ Gimnasio</option>
               <option value="rest">🍽 Restaurante</option>
               <option value="pap">✂ Papelería</option>
-              <option value="sicar">🔧 Giros SICAR</option>
+              <option value="sicar">🔧 Giros Especializados</option>
             </select>
           </div>
           <div class="table-wrap">
@@ -1047,7 +1061,7 @@
       </div>
       <div class="field">
         <label for="qr-inp-negocio">Nombre visible del Negocio en la Tarjeta QR</label>
-        <input id="qr-inp-negocio" type="text" placeholder="Ej. Ferretería Unicornio" />
+        <input id="qr-inp-negocio" type="text" placeholder="Ej. Mi Negocio SIVEN" />
       </div>
       <div class="qr-preview-box">
         <canvas id="qr-canvas-admin"></canvas>

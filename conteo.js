@@ -1,5 +1,5 @@
 /**
- * conteo.js — Terminal Portátil de Conteo Ciego de Mercancía (estilo handheld OXXO · v1.3).
+ * conteo.js — Terminal Portátil de Conteo Ciego de Mercancía — SIVEN Móvil (v1.5).
  *
  * Ahorro máximo de megas en Supabase (Diseño Incremental):
  * - Descarga el catálogo ciego 1 sola vez al iniciar sesión (SIN stock teórico ni precios).
@@ -177,8 +177,13 @@ window.SivenConteoMovil = (function () {
       $("emp-cat-badge").textContent = `${st.catalog.length} artículos`;
       notify(`📦 Catálogo ciego listo (${st.catalog.length} artículos).`);
     } catch (err) {
+      const m = String(err && err.message || "");
+      if (/inv[aá]lid|incorrect|desactivad/i.test(m) && typeof window.sivenForceEmpRelogin === "function") {
+        window.sivenForceEmpRelogin("Tus credenciales de empleado fueron modificadas. Actualiza tu usuario y contraseña para continuar.");
+        return;
+      }
       $("emp-cat-badge").textContent = "Error catálogo";
-      notify(`⚠ Error al cargar catálogo: ${err.message}`);
+      notify(`⚠ Error al cargar catálogo: ${m}`);
     }
   }
 
@@ -604,7 +609,12 @@ window.SivenConteoMovil = (function () {
       renderCountUI();
       notify(`✅ Guardado en la tabla de tu sucursal (${res.guardados || itemsDelta.length} actualizado(s)).`);
     } catch (err) {
-      notify(`⚠ Error al guardar: ${err.message}`);
+      const m = String(err && err.message || "");
+      if (/inv[aá]lid|incorrect|desactivad/i.test(m) && typeof window.sivenForceEmpRelogin === "function") {
+        window.sivenForceEmpRelogin("Tu usuario o contraseña cambiaron en SIVEN. Tu conteo local sigue guardado: inicia sesión de nuevo para enviarlo.");
+        return;
+      }
+      notify(`⚠ Error al guardar: ${m}`);
     } finally {
       btn.disabled = false;
       renderCountUI();

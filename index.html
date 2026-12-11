@@ -45,12 +45,6 @@
         </button>
       </div>
 
-      <!-- Sub-modo solo para Admin -->
-      <div id="admin-auth-tabs" class="auth-mode-tabs">
-        <button type="button" id="btn-mode-auth" class="auth-mode-btn active">🔐 Login Seguro (Auth)</button>
-        <button type="button" id="btn-mode-anon" class="auth-mode-btn">⚡ Conexión Rápida</button>
-      </div>
-
       <div id="activation-banner" class="activation-banner hidden"></div>
       <div id="login-error" class="alert-error hidden"></div>
 
@@ -1058,6 +1052,13 @@
       </div>
       <div class="hint-box" style="margin-bottom:10px;">
         Comparte este <b>QR único</b> o enlace con el dueño y empleados de este negocio. Al escanearlo <b>una sola vez</b>, su celular quedará conectado a esta cuenta de Supabase y solo tendrán que iniciar sesión con su usuario y contraseña.
+      </div>
+      <div class="field">
+        <label for="qr-sel-tipo">Tipo de Acceso del QR</label>
+        <select id="qr-sel-tipo">
+          <option value="empleado" selected>📱 Para Nuevo Empleado (abre directo en Conteo)</option>
+          <option value="">🏢 General (Administrador y Empleados)</option>
+        </select>
       </div>
       <div class="field">
         <label for="qr-inp-negocio">Nombre visible del Negocio en la Tarjeta QR</label>

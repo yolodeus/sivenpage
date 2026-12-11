@@ -262,10 +262,10 @@ function updateSavedCredentialsUI() {
 
 function setLoginRole(role) {
   state.loginRole = role;
+  state.authMode = "auth";
   const isAdmin = role === "admin";
   $("btn-role-admin").classList.toggle("active", isAdmin);
   $("btn-role-emp").classList.toggle("active", !isAdmin);
-  $("admin-auth-tabs").classList.toggle("hidden", !isAdmin);
   $("emp-credentials-box").classList.toggle("hidden", isAdmin);
 
   updateLinkedBusinessUI();
@@ -273,7 +273,14 @@ function setLoginRole(role) {
   if (isAdmin) {
     $("inp-emp-user").required = false;
     $("inp-emp-pass").required = false;
-    setAuthMode(state.authMode || "auth");
+    $("auth-credentials-box").classList.remove("hidden");
+    $("inp-password").required = true;
+    updateSavedCredentialsUI();
+    const hasSavedEmail = Boolean(window.sivenClient.savedAdminEmail) && !state.manualAdminEmailVisible;
+    $("login-hint").innerHTML =
+      hasSavedEmail && window.sivenClient.hasServerLinked()
+        ? "🔐 <b>Acceso rápido:</b> tu servidor y correo ya están guardados; solo escribe tu contraseña. Si cambiaste tu correo o contraseña, toca <b>Cambiar</b>."
+        : "Usa tu correo y contraseña de Administrador de SIVEN. Al entrar se recordarán para pedirte solo la contraseña.";
     $("btn-login-submit").textContent = "👑 Entrar al Panel Ejecutivo";
   } else {
     $("auth-credentials-box").classList.add("hidden");
@@ -289,23 +296,6 @@ function setLoginRole(role) {
         : "📱 <b>Modo Empleado:</b> ingresa tu usuario y contraseña de SIVEN. Solo tendrás acceso al <b>conteo ciego de mercancía</b>.";
     $("btn-login-submit").textContent = "📱 Entrar a Conteo de Mercancía";
   }
-}
-
-function setAuthMode(mode) {
-  state.authMode = mode;
-  $("btn-mode-auth").classList.toggle("active", mode === "auth");
-  $("btn-mode-anon").classList.toggle("active", mode === "anon");
-  if (state.loginRole !== "admin") return;
-  $("auth-credentials-box").classList.toggle("hidden", mode !== "auth");
-  $("inp-password").required = mode === "auth";
-  updateSavedCredentialsUI();
-  const hasSavedEmail = Boolean(window.sivenClient.savedAdminEmail) && !state.manualAdminEmailVisible;
-  $("login-hint").innerHTML =
-    mode === "auth"
-      ? (hasSavedEmail && window.sivenClient.hasServerLinked()
-          ? "🔐 <b>Acceso rápido:</b> tu servidor y correo ya están guardados; solo escribe tu contraseña. Si cambiaste tu correo o contraseña en Supabase, toca <b>Cambiar</b>."
-          : "Usa tu correo y contraseña creados en <b>Supabase → Authentication → Users</b>. Al entrar se recordarán para pedirte solo la contraseña.")
-      : "Modo rápido para pruebas iniciales antes de activar RLS. En producción activa <code>supabase_seguridad_pwa.sql</code> y usa <b>Login Seguro</b>.";
 }
 
 function showLoginScreen(opts = {}) {
@@ -1790,10 +1780,12 @@ function refreshAdminQrPreview() {
     window.sivenClient.saveToStorage();
   }
 
+  const qrRole = $("qr-sel-tipo") ? $("qr-sel-tipo").value : "empleado";
   const basePwaUrl = window.location.origin + window.location.pathname;
-  const actUrl = window.SivenQR.buildActivationUrl(basePwaUrl, url, key, nom);
+  const actUrl = window.SivenQR.buildActivationUrl(basePwaUrl, url, key, nom, qrRole);
   $("qr-inp-link").value = actUrl;
-  $("qr-host-caption").textContent = `Servidor vinculado: ${window.sivenClient.getServerHostLabel()}`;
+  const tipoTxt = qrRole === "empleado" ? "Perfil Empleado (Conteo)" : "General (Dueño y Empleados)";
+  $("qr-host-caption").textContent = `${tipoTxt} · ${window.sivenClient.getServerHostLabel()}`;
   try {
     window.SivenQR.drawToCanvas($("qr-canvas-admin"), actUrl, { sizePx: 290, quiet: 4 });
   } catch (err) {
@@ -1811,8 +1803,7 @@ function openAdminQrModal() {
 function bindEvents() {
   $("btn-role-admin").addEventListener("click", () => setLoginRole("admin"));
   $("btn-role-emp").addEventListener("click", () => setLoginRole("empleado"));
-  $("btn-mode-auth").addEventListener("click", () => setAuthMode("auth"));
-  $("btn-mode-anon").addEventListener("click", () => setAuthMode("anon"));
+
 
   $("login-form").addEventListener("submit", async (e) => {
     e.preventDefault();
@@ -1836,15 +1827,11 @@ function bindEvents() {
         $("inp-emp-pass").value = "";
         showEmployeeShell();
       } else {
-        if (state.authMode === "auth") {
-          const useSavedEmail = Boolean(window.sivenClient.savedAdminEmail) && !state.manualAdminEmailVisible;
-          const admEmail = useSavedEmail ? window.sivenClient.savedAdminEmail : $("inp-email").value.trim();
-          await window.sivenClient.signInAdminWithPassword(url, key, admEmail, $("inp-password").value);
-          state.manualAdminEmailVisible = false;
-          $("inp-password").value = "";
-        } else {
-          await window.sivenClient.connectAdminAnon(url, key);
-        }
+        const useSavedEmail = Boolean(window.sivenClient.savedAdminEmail) && !state.manualAdminEmailVisible;
+        const admEmail = useSavedEmail ? window.sivenClient.savedAdminEmail : $("inp-email").value.trim();
+        await window.sivenClient.signInAdminWithPassword(url, key, admEmail, $("inp-password").value);
+        state.manualAdminEmailVisible = false;
+        $("inp-password").value = "";
         state.manualServerVisible = false;
         showAppShell();
       }
@@ -1858,7 +1845,7 @@ function bindEvents() {
         $("inp-emp-pass").value = "";
         setLoginRole("empleado");
         errBox.textContent = `⚠ ${msg} Si se modificó tu usuario o contraseña en SIVEN, actualízalos aquí y vuelve a ingresar.`;
-      } else if (state.authMode === "auth") {
+      } else {
         if (!state.manualAdminEmailVisible && window.sivenClient.savedAdminEmail) {
           state.manualAdminEmailVisible = true;
           $("inp-email").value = window.sivenClient.savedAdminEmail;
@@ -1866,10 +1853,6 @@ function bindEvents() {
         $("inp-password").value = "";
         setLoginRole("admin");
         errBox.textContent = `⚠ ${msg} Si se modificó el correo o la contraseña, verifica/actualiza tus datos y vuelve a ingresar.`;
-      } else {
-        state.manualServerVisible = true;
-        updateLinkedBusinessUI();
-        errBox.textContent = `⚠ ${msg}`;
       }
       if (/failed to fetch|network|apikey|invalid api|404/i.test(msg)) {
         state.manualServerVisible = true;
@@ -1986,7 +1969,7 @@ function bindEvents() {
     state.manualAdminEmailVisible = true;
     $("inp-email").value = window.sivenClient.savedAdminEmail || "";
     $("inp-password").value = "";
-    setAuthMode("auth");
+    setLoginRole("admin");
     $("inp-email").focus();
     $("inp-email").select();
   });
@@ -2003,6 +1986,7 @@ function bindEvents() {
   $("btn-open-qr-top").addEventListener("click", openAdminQrModal);
   $("btn-open-qr-equipo").addEventListener("click", openAdminQrModal);
   $("qr-inp-negocio").addEventListener("input", refreshAdminQrPreview);
+  $("qr-sel-tipo").addEventListener("change", refreshAdminQrPreview);
 
   $("btn-qr-copy-link").addEventListener("click", async () => {
     const link = $("qr-inp-link").value;
@@ -2021,7 +2005,7 @@ function bindEvents() {
     const link = $("qr-inp-link").value;
     const nom = ($("qr-inp-negocio").value || "").trim() || "SIVEN";
     if (!link) return;
-    window.SivenQR.downloadBrandedCardPng({ text: link, businessName: nom });
+    window.SivenQR.downloadBrandedCardPng({ text: link, businessName: nom, role: $("qr-sel-tipo") ? $("qr-sel-tipo").value : "" });
     toast("⬇ Tarjeta QR descargada (lista para enviar o imprimir).");
   });
 
@@ -2041,9 +2025,11 @@ document.addEventListener("DOMContentLoaded", () => {
     state.manualServerVisible = false;
     state.manualAdminEmailVisible = false;
     state.manualEmpUserVisible = false;
-    showLoginScreen();
+    showLoginScreen(act.role ? { role: act.role } : {});
     const banner = $("activation-banner");
-    banner.innerHTML = `✅ <b>Negocio vinculado correctamente:</b> ${esc(act.businessName)}.<br>Elige <b>Administrador</b> o <b>Empleado</b> e inicia sesión con tus datos.`;
+    banner.innerHTML = act.role === "empleado"
+      ? `✅ <b>Negocio vinculado:</b> ${esc(act.businessName)}.<br>Ingresa tu <b>Usuario</b> y <b>Contraseña de Empleado</b> para iniciar el conteo de mercancía.`
+      : `✅ <b>Negocio vinculado correctamente:</b> ${esc(act.businessName)}.<br>Elige <b>Administrador</b> o <b>Empleado</b> e inicia sesión con tus datos.`;
     banner.classList.remove("hidden");
     return;
   }

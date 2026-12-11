@@ -405,12 +405,15 @@ window.SivenQR = (function () {
     return decodeURIComponent(escape(bin));
   }
 
-  function encodeActivationPayload(supabaseUrl, anonKey, businessName) {
+  function encodeActivationPayload(supabaseUrl, anonKey, businessName, role = "") {
     const payload = {
       u: String(supabaseUrl || "").trim().replace(/\/+$/, ""),
       k: String(anonKey || "").trim(),
       n: String(businessName || "").trim()
     };
+    if (role === "empleado" || role === "admin") {
+      payload.r = role;
+    }
     return toUrlSafeBase64(JSON.stringify(payload));
   }
 
@@ -422,24 +425,25 @@ window.SivenQR = (function () {
       const u = String(obj.u || "").trim().replace(/\/+$/, "");
       const k = String(obj.k || "").trim();
       const n = String(obj.n || "").trim();
+      const r = obj.r === "empleado" ? "empleado" : (obj.r === "admin" ? "admin" : "");
       if (!/^https:\/\/[a-z0-9.-]+/i.test(u) || k.length < 20) return null;
-      return { u, k, n };
+      return { u, k, n, r };
     } catch (_e) {
       return null;
     }
   }
 
-  function buildActivationUrl(pwaBaseUrl, supabaseUrl, anonKey, businessName) {
+  function buildActivationUrl(pwaBaseUrl, supabaseUrl, anonKey, businessName, role = "") {
     let base = String(pwaBaseUrl || "").trim();
     if (!base) {
       base = window.location.origin + window.location.pathname;
     }
     base = base.split("#")[0].split("?")[0];
-    const token = encodeActivationPayload(supabaseUrl, anonKey, businessName);
+    const token = encodeActivationPayload(supabaseUrl, anonKey, businessName, role);
     return `${base}#activar=${token}`;
   }
 
-  function downloadBrandedCardPng({ text, businessName, filename }) {
+  function downloadBrandedCardPng({ text, businessName, role = "", filename }) {
     const card = document.createElement("canvas");
     const W = 900;
     const H = 1180;
@@ -466,7 +470,7 @@ window.SivenQR = (function () {
 
     ctx.fillStyle = "#e2f8f1";
     ctx.font = "600 24px Segoe UI, Arial, sans-serif";
-    ctx.fillText("ACCESO INSTANTÁNEO POR CÓDIGO QR", W / 2, 134);
+    ctx.fillText(role === "empleado" ? "ACCESO PARA EMPLEADOS · CONTEO DE MERCANCÍA" : "ACCESO INSTANTÁNEO POR CÓDIGO QR", W / 2, 134);
 
     ctx.fillStyle = "#ffffff";
     ctx.font = "bold 30px Segoe UI, Arial, sans-serif";
@@ -493,7 +497,7 @@ window.SivenQR = (function () {
 
     ctx.fillStyle = "#334155";
     ctx.font = "22px Segoe UI, Arial, sans-serif";
-    ctx.fillText("2. Inicia sesión como Administrador o Empleado (Conteo)", W / 2, yTxt + 42);
+    ctx.fillText(role === "empleado" ? "2. Inicia sesión con tu Usuario y Contraseña de Empleado SIVEN" : "2. Inicia sesión como Administrador o Empleado (Conteo)", W / 2, yTxt + 42);
     ctx.fillText("3. Android: 'Instalar App' · iPhone Safari: Compartir → Inicio", W / 2, yTxt + 82);
 
     ctx.fillStyle = "#64748b";

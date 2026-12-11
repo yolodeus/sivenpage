@@ -175,16 +175,21 @@ class SivenSupabaseClient {
       return { activated: false, error: "El código QR o enlace de activación no es válido." };
     }
     this.linkBusiness(decoded.u, decoded.k, decoded.n);
+    if (decoded.r === "empleado" || decoded.r === "admin") {
+      this.lastRole = decoded.r;
+      this.saveToStorage();
+    }
     return {
       activated: true,
       businessName: decoded.n || this.getServerHostLabel(),
-      url: decoded.u
+      url: decoded.u,
+      role: decoded.r || ""
     };
   }
 
   isAdminLoggedIn() {
     if (!this.url || !this.anonKey || this.sessionType !== "admin") return false;
-    return this.authMode === "auth" ? Boolean(this.accessToken) : true;
+    return Boolean(this.accessToken);
   }
 
   isEmployeeLoggedIn() {

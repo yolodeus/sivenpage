@@ -29,6 +29,7 @@ const GIROS_OTROS = new Set([
 
 const state = {
   loginRole: "admin", // "admin" | "empleado"
+  manualServerVisible: false,
   authMode: "auth",
   activeTab: "resumen",
   selectedSucursalId: 0,
@@ -204,6 +205,27 @@ function initPWA() {
 }
 
 // ==================== LOGIN Y SESIÓN (ADMIN Y EMPLEADO) ====================
+function updateLinkedBusinessUI() {
+  const linked = window.sivenClient.hasServerLinked();
+  const box = $("linked-business-box");
+  if (linked) {
+    const nom = window.sivenClient.businessName || "Negocio SIVEN Vinculado";
+    $("linked-business-name").textContent = `🏢 ${nom}`;
+    $("linked-business-host").textContent = window.sivenClient.getServerHostLabel();
+    box.classList.remove("hidden");
+  } else {
+    box.classList.add("hidden");
+  }
+
+  const showManualFields = !linked || state.manualServerVisible;
+  $("supabase-fields-box").classList.toggle("hidden", !showManualFields);
+  $("inp-sb-url").required = showManualFields;
+  $("inp-sb-key").required = showManualFields;
+  $("btn-toggle-manual-server").textContent = state.manualServerVisible
+    ? "▲ Ocultar configuración manual"
+    : "⚙ Editar servidor manualmente";
+}
+
 function setLoginRole(role) {
   state.loginRole = role;
   const isAdmin = role === "admin";
@@ -212,11 +234,7 @@ function setLoginRole(role) {
   $("admin-auth-tabs").classList.toggle("hidden", !isAdmin);
   $("emp-credentials-box").classList.toggle("hidden", isAdmin);
 
-  // Si config.js ya trae URL y Anon Key prellenados, ocultarlos para el empleado
-  const hideServerForEmp = !isAdmin && window.sivenClient.hasDefaults();
-  $("supabase-fields-box").classList.toggle("hidden", hideServerForEmp);
-  $("inp-sb-url").required = !hideServerForEmp;
-  $("inp-sb-key").required = !hideServerForEmp;
+  updateLinkedBusinessUI();
 
   if (isAdmin) {
     $("inp-emp-user").required = false;
@@ -229,8 +247,9 @@ function setLoginRole(role) {
     $("inp-password").required = false;
     $("inp-emp-user").required = true;
     $("inp-emp-pass").required = true;
-    $("login-hint").innerHTML =
-      "📱 <b>Modo Empleado:</b> ingresa con tu usuario y contraseña de SIVEN. Solo tendrás acceso al <b>escáner de conteo de mercancía</b> (modo ciego).";
+    $("login-hint").innerHTML = window.sivenClient.hasServerLinked()
+      ? "📱 <b>Modo Empleado:</b> ingresa con tu usuario y contraseña de SIVEN. Solo tendrás acceso al <b>escáner de conteo de mercancía</b> (modo ciego)."
+      : "📱 <b>Modo Empleado:</b> primero escanea el <b>código QR de tu negocio</b> proporcionado por tu jefe (o ingresa los datos de Supabase arriba) y luego inicia sesión.";
     $("btn-login-submit").textContent = "📱 Entrar a Conteo de Mercancía";
   }
 }
@@ -264,7 +283,8 @@ function showAppShell() {
   $("login-screen").classList.add("hidden");
   $("employee-shell").classList.add("hidden");
   $("app-shell").classList.remove("hidden");
-  $("hdr-user-sub").textContent = window.sivenClient.userEmail || "Administrador";
+  const bizSub = window.sivenClient.businessName ? `${window.sivenClient.businessName} · ` : "";
+  $("hdr-user-sub").textContent = `${bizSub}${window.sivenClient.userEmail || "Administrador"}`;
   setPeriodDays(0, false);
   refreshAllData();
 }
@@ -1333,6 +1353,38 @@ function setPeriodDays(days, triggerFetch = true) {
   if (triggerFetch) renderEverything();
 }
 
+// ==================== QR DE ACTIVACIÓN ÚNICO PARA ESTE NEGOCIO ====================
+function refreshAdminQrPreview() {
+  if (!window.SivenQR) return;
+  const nom = ($("qr-inp-negocio").value || "").trim() || window.sivenClient.businessName || (state.sucursales[0] && state.sucursales[0].nombre) || "Mi Negocio SIVEN";
+  const url = window.sivenClient.url;
+  const key = window.sivenClient.anonKey;
+  if (!url || !key) return;
+
+  // Guardar nombre amigable del negocio para mostrarlo en futuras sesiones
+  if (nom && nom !== window.sivenClient.businessName) {
+    window.sivenClient.businessName = nom;
+    window.sivenClient.saveToStorage();
+  }
+
+  const basePwaUrl = window.location.origin + window.location.pathname;
+  const actUrl = window.SivenQR.buildActivationUrl(basePwaUrl, url, key, nom);
+  $("qr-inp-link").value = actUrl;
+  $("qr-host-caption").textContent = `Servidor vinculado: ${window.sivenClient.getServerHostLabel()}`;
+  try {
+    window.SivenQR.drawToCanvas($("qr-canvas-admin"), actUrl, { sizePx: 290, quiet: 4 });
+  } catch (err) {
+    toast(`⚠ No se pudo dibujar el QR: ${err.message}`);
+  }
+}
+
+function openAdminQrModal() {
+  const defaultName = window.sivenClient.businessName || (state.sucursales[0] && state.sucursales[0].nombre) || "Mi Negocio SIVEN";
+  $("qr-inp-negocio").value = defaultName;
+  refreshAdminQrPreview();
+  $("modal-qr-acceso").classList.remove("hidden");
+}
+
 function bindEvents() {
   $("btn-role-admin").addEventListener("click", () => setLoginRole("admin"));
   $("btn-role-emp").addEventListener("click", () => setLoginRole("empleado"));
@@ -1427,6 +1479,53 @@ function bindEvents() {
   $("form-nuevo-emp").addEventListener("submit", saveNuevoEmpleado);
   $("btn-wa-toggle-bot").addEventListener("click", toggleWaBotActiveChat);
 
+  $("btn-unlink-business").addEventListener("click", () => {
+    if (!window.confirm("¿Desvincular este celular del negocio actual para conectar otro negocio o escanear otro QR?")) {
+      return;
+    }
+    state.manualServerVisible = false;
+    window.sivenClient.unlinkBusiness();
+    $("activation-banner").classList.add("hidden");
+    $("inp-sb-url").value = "";
+    $("inp-sb-key").value = "";
+    $("inp-email").value = "";
+    $("inp-password").value = "";
+    $("inp-emp-user").value = "";
+    $("inp-emp-pass").value = "";
+    setLoginRole(state.loginRole);
+    toast("🔓 Negocio desvinculado. Ya puedes escanear otro QR o ingresar otro servidor.");
+  });
+
+  $("btn-toggle-manual-server").addEventListener("click", () => {
+    state.manualServerVisible = !state.manualServerVisible;
+    updateLinkedBusinessUI();
+  });
+
+  $("btn-open-qr-top").addEventListener("click", openAdminQrModal);
+  $("btn-open-qr-equipo").addEventListener("click", openAdminQrModal);
+  $("qr-inp-negocio").addEventListener("input", refreshAdminQrPreview);
+
+  $("btn-qr-copy-link").addEventListener("click", async () => {
+    const link = $("qr-inp-link").value;
+    if (!link) return;
+    try {
+      await navigator.clipboard.writeText(link);
+      toast("📋 Enlace de activación copiado (listo para pegar en WhatsApp).");
+    } catch (_e) {
+      $("qr-inp-link").select();
+      document.execCommand("copy");
+      toast("📋 Enlace copiado.");
+    }
+  });
+
+  $("btn-qr-download-png").addEventListener("click", () => {
+    const link = $("qr-inp-link").value;
+    const nom = ($("qr-inp-negocio").value || "").trim() || "SIVEN";
+    if (!link) return;
+    window.SivenQR.downloadBrandedCardPng({ text: link, businessName: nom });
+    toast("⬇ Tarjeta QR descargada (lista para enviar o imprimir).");
+  });
+
   document.querySelectorAll("[data-close]").forEach((btn) => {
     btn.addEventListener("click", () => $(btn.dataset.close).classList.add("hidden"));
   });
@@ -1436,6 +1535,24 @@ function bindEvents() {
 document.addEventListener("DOMContentLoaded", () => {
   initPWA();
   bindEvents();
+
+  // Detectar activación automática desde QR (#activar=...) antes de cargar sesión
+  const act = window.sivenClient.tryActivateFromCurrentUrl();
+  if (act && act.activated) {
+    state.manualServerVisible = false;
+    showLoginScreen();
+    const banner = $("activation-banner");
+    banner.innerHTML = `✅ <b>Negocio vinculado correctamente:</b> ${esc(act.businessName)}.<br>Elige <b>Administrador</b> o <b>Empleado</b> e inicia sesión con tus datos.`;
+    banner.classList.remove("hidden");
+    return;
+  }
+  if (act && act.error) {
+    showLoginScreen();
+    $("login-error").textContent = `⚠ ${act.error}`;
+    $("login-error").classList.remove("hidden");
+    return;
+  }
+
   if (window.sivenClient.isAdminLoggedIn()) {
     showAppShell();
   } else if (window.sivenClient.isEmployeeLoggedIn()) {

@@ -29,6 +29,7 @@ class SivenSupabaseClient {
   constructor() {
     this.url = "";
     this.anonKey = "";
+    this.businessName = "";
     this.sessionType = ""; // "admin" | "empleado" | ""
     this.authMode = "auth"; // "auth" | "anon" (para admin)
     this.accessToken = "";
@@ -45,6 +46,7 @@ class SivenSupabaseClient {
         const d = JSON.parse(raw);
         this.url = (d.url || "").trim().replace(/\/+$/, "");
         this.anonKey = (d.anonKey || "").trim();
+        this.businessName = (d.businessName || "").trim();
         this.sessionType = d.sessionType || "";
         this.authMode = d.authMode || "auth";
         this.accessToken = d.accessToken || "";
@@ -68,6 +70,7 @@ class SivenSupabaseClient {
       JSON.stringify({
         url: this.url,
         anonKey: this.anonKey,
+        businessName: this.businessName,
         sessionType: this.sessionType,
         authMode: this.authMode,
         accessToken: this.accessToken,
@@ -83,6 +86,86 @@ class SivenSupabaseClient {
       (window.SIVEN_PWA_DEFAULTS.supabaseUrl || "").trim() &&
       (window.SIVEN_PWA_DEFAULTS.supabaseAnonKey || "").trim()
     );
+  }
+
+  hasServerLinked() {
+    return Boolean((this.url || "").trim() && (this.anonKey || "").trim());
+  }
+
+  getServerHostLabel() {
+    try {
+      return new URL(this.url).hostname;
+    } catch (_e) {
+      return this.url || "";
+    }
+  }
+
+  linkBusiness(url, anonKey, businessName = "") {
+    const cleanUrl = String(url || "").trim().replace(/\/+$/, "");
+    const cleanKey = String(anonKey || "").trim();
+    const cleanNom = String(businessName || "").trim();
+    if (!cleanUrl || !cleanKey) {
+      throw new Error("Datos de servidor incompletos.");
+    }
+    const changed = this.url !== cleanUrl || this.anonKey !== cleanKey;
+    this.url = cleanUrl;
+    this.anonKey = cleanKey;
+    if (cleanNom) this.businessName = cleanNom;
+    else if (changed) this.businessName = "";
+    if (changed) {
+      // Al cambiar de negocio, cerrar sesión del negocio anterior para evitar cruces
+      this.sessionType = "";
+      this.accessToken = "";
+      this.refreshToken = "";
+      this.userEmail = "";
+      this.empSession = null;
+    }
+    this.saveToStorage();
+    return { changed, businessName: this.businessName };
+  }
+
+  unlinkBusiness() {
+    this.url = (window.SIVEN_PWA_DEFAULTS.supabaseUrl || "").trim().replace(/\/+$/, "");
+    this.anonKey = (window.SIVEN_PWA_DEFAULTS.supabaseAnonKey || "").trim();
+    this.businessName = "";
+    this.sessionType = "";
+    this.accessToken = "";
+    this.refreshToken = "";
+    this.userEmail = "";
+    this.empSession = null;
+    this.saveToStorage();
+  }
+
+  tryActivateFromCurrentUrl() {
+    if (!window.SivenQR || typeof window.SivenQR.decodeActivationPayload !== "function") {
+      return { activated: false };
+    }
+    let token = "";
+    const hash = String(window.location.hash || "");
+    const mHash = hash.match(/activar=([A-Za-z0-9_-]+)/);
+    if (mHash && mHash[1]) {
+      token = mHash[1];
+    } else {
+      const params = new URLSearchParams(window.location.search || "");
+      token = params.get("activar") || "";
+    }
+    if (!token) return { activated: false };
+
+    const decoded = window.SivenQR.decodeActivationPayload(token);
+    // Limpiar de inmediato la barra de dirección para no dejar el token visible en el navegador/historial
+    try {
+      window.history.replaceState(null, "", window.location.pathname);
+    } catch (_e) {}
+
+    if (!decoded) {
+      return { activated: false, error: "El código QR o enlace de activación no es válido." };
+    }
+    this.linkBusiness(decoded.u, decoded.k, decoded.n);
+    return {
+      activated: true,
+      businessName: decoded.n || this.getServerHostLabel(),
+      url: decoded.u
+    };
   }
 
   isAdminLoggedIn() {

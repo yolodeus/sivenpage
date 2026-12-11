@@ -51,7 +51,18 @@
         <button type="button" id="btn-mode-anon" class="auth-mode-btn">⚡ Conexión Rápida</button>
       </div>
 
+      <div id="activation-banner" class="activation-banner hidden"></div>
       <div id="login-error" class="alert-error hidden"></div>
+
+      <!-- Tarjeta de negocio ya vinculado por QR -->
+      <div id="linked-business-box" class="linked-business-box hidden">
+        <div style="min-width:0;">
+          <div id="linked-business-name" class="linked-business-name">🏢 Negocio Vinculado</div>
+          <div id="linked-business-host" class="linked-business-host"></div>
+          <button type="button" id="btn-toggle-manual-server" class="link-btn-muted">⚙ Editar servidor manualmente</button>
+        </div>
+        <button type="button" id="btn-unlink-business" class="btn btn-soft btn-sm" style="flex-shrink:0;">🔄 Cambiar</button>
+      </div>
 
       <form id="login-form">
         <!-- Campos de servidor Supabase (se colapsan si ya están prellenados en config.js) -->
@@ -242,6 +253,7 @@
           </div>
         </div>
         <div class="header-actions">
+          <button type="button" id="btn-open-qr-top" class="icon-btn" title="QR de acceso para empleados y dueño">📲 QR</button>
           <button type="button" id="btn-refresh-top" class="icon-btn" title="Actualizar datos">🔄</button>
           <button type="button" id="btn-export-csv" class="icon-btn" title="Exportar Excel (CSV)">📗 CSV</button>
           <button type="button" id="btn-logout" class="icon-btn" title="Cerrar sesión">Salir</button>
@@ -523,7 +535,10 @@
         <div class="section-card">
           <div class="section-header">
             <h2 class="section-title">🏢 Catálogo de Sucursales</h2>
-            <button type="button" id="btn-nueva-suc" class="btn btn-primary btn-sm">➕ Nueva Sucursal</button>
+            <div style="display:flex;gap:6px;flex-wrap:wrap;">
+              <button type="button" id="btn-open-qr-equipo" class="btn btn-cyan btn-sm">📲 QR de Acceso Móvil</button>
+              <button type="button" id="btn-nueva-suc" class="btn btn-primary btn-sm">➕ Nueva Sucursal</button>
+            </div>
           </div>
           <div class="table-wrap">
             <table class="siven-table">
@@ -941,8 +956,38 @@
     </div>
   </div>
 
+  <!-- Modal QR de Acceso Único para este Negocio -->
+  <div id="modal-qr-acceso" class="modal-backdrop hidden">
+    <div class="modal-box">
+      <div class="modal-header">
+        <h3>📲 QR de Acceso Móvil del Negocio</h3>
+        <button type="button" class="modal-close" data-close="modal-qr-acceso">✕</button>
+      </div>
+      <div class="hint-box" style="margin-bottom:10px;">
+        Comparte este <b>QR único</b> o enlace con el dueño y empleados de este negocio. Al escanearlo <b>una sola vez</b>, su celular quedará conectado a esta cuenta de Supabase y solo tendrán que iniciar sesión con su usuario y contraseña.
+      </div>
+      <div class="field">
+        <label for="qr-inp-negocio">Nombre visible del Negocio en la Tarjeta QR</label>
+        <input id="qr-inp-negocio" type="text" placeholder="Ej. Ferretería Unicornio" />
+      </div>
+      <div class="qr-preview-box">
+        <canvas id="qr-canvas-admin"></canvas>
+        <div id="qr-host-caption" style="font-size:11px;color:#64748b;margin-top:8px;text-align:center;"></div>
+      </div>
+      <div class="field">
+        <label for="qr-inp-link">Enlace de Activación (para enviar por WhatsApp)</label>
+        <input id="qr-inp-link" type="text" readonly />
+      </div>
+      <div style="display:flex;gap:8px;flex-wrap:wrap;">
+        <button type="button" id="btn-qr-copy-link" class="btn btn-soft" style="flex:1;">📋 Copiar Enlace</button>
+        <button type="button" id="btn-qr-download-png" class="btn btn-accent" style="flex:1;">⬇ Descargar Tarjeta PNG</button>
+      </div>
+    </div>
+  </div>
+
   <div id="toast" class="toast hidden"></div>
 
+  <script src="./qr.js"></script>
   <script src="./config.js"></script>
   <script src="./conteo.js"></script>
   <script src="./app.js"></script>

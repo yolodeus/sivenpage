@@ -49,6 +49,9 @@ const state = {
   waConvs: [],
   conteos: [],
   activeConteo: null,
+  conteoVivoRows: [],
+  conteoVivoInvMap: {},
+  liveConteoTimer: null,
   liveTimer: null,
   deferredInstallPrompt: null,
   scannerStream: null,
@@ -363,6 +366,7 @@ async function refreshAllData() {
     if (extraPromises.length) await Promise.all(extraPromises);
 
     renderEverything();
+    fetchActiveCountOnly(false);
     statusEl.textContent = `🟢 En línea · Actualizado ${new Date().toLocaleTimeString("es-MX")} · ${state.sucursales.length} sucursal(es)`;
   } catch (err) {
     statusEl.textContent = `⚠ Error: ${err.message}`;
@@ -391,6 +395,26 @@ function populateBranchSelectors() {
     opt.value = String(s.id);
     opt.textContent = `${s.id} - ${s.nombre}`;
     neSuc.appendChild(opt);
+  }
+
+  // Selector exclusivo por sucursal en la pestaña de Conteo de Mercancía (nunca mezcla sucursales)
+  const selCv = $("sel-conteo-sucursal");
+  if (selCv) {
+    const prevCv = Number(selCv.value || 0);
+    selCv.innerHTML = "";
+    for (const s of state.sucursales) {
+      const opt = document.createElement("option");
+      opt.value = String(s.id);
+      opt.textContent = `${s.id} - ${s.nombre} [${s.tipo_pagina || "Página Base"}]`;
+      selCv.appendChild(opt);
+    }
+    if (state.selectedSucursalId > 0 && state.sucursales.some((s) => Number(s.id) === state.selectedSucursalId)) {
+      selCv.value = String(state.selectedSucursalId);
+    } else if (prevCv > 0 && state.sucursales.some((s) => Number(s.id) === prevCv)) {
+      selCv.value = String(prevCv);
+    } else if (state.sucursales.length > 0) {
+      selCv.value = String(state.sucursales[0].id);
+    }
   }
 }
 
@@ -634,6 +658,291 @@ function renderInventario() {
 }
 
 
+// ==================== CONTEO EN VIVO POR SUCURSAL (CONSULTA ULTRA LIGERA) ====================
+function getActiveCountBranchId() {
+  const sel = $("sel-conteo-sucursal");
+  if (sel && Number(sel.value || 0) > 0) return Number(sel.value);
+  if (state.selectedSucursalId > 0) return state.selectedSucursalId;
+  return state.sucursales.length ? Number(state.sucursales[0].id) : 0;
+}
+
+async function fetchActiveCountOnly(showToastMsg = false) {
+  const sid = getActiveCountBranchId();
+  const stLbl = $("lbl-conteo-vivo-status");
+  if (!sid) {
+    state.conteoVivoRows = [];
+    state.conteoVivoInvMap = {};
+    renderConteoVivoAdmin();
+    return;
+  }
+  if (stLbl) stLbl.textContent = "⏳ Consultando conteo...";
+
+  try {
+    // 1. Consulta ULTRA LIGERA: solo los productos que están siendo contados en ESA sucursal
+    const rows = await safeSelect(
+      "conteo_activo_sucursales",
+      `select=*&sucursal_id=eq.${sid}&order=ultima_actualizacion.desc&limit=1000`
+    );
+    state.conteoVivoRows = rows;
+
+    // 2. Traer stock sistema y costo ÚNICAMENTE de los códigos contados (no todo el catálogo)
+    const invMap = {};
+    // Primero aprovechar los datos ya en memoria si coinciden con esta sucursal
+    for (const it of state.inventario || []) {
+      if (Number(it.sucursal_id) === sid && it.codigo_barras) {
+        invMap[String(it.codigo_barras).trim().toLowerCase()] = it;
+      }
+    }
+    if (rows.length > 0) {
+      const codigosUnicos = Array.from(new Set(rows.map((r) => String(r.codigo_barras || "").trim()).filter(Boolean)));
+      // Consultar en bloques pequeños de 60 códigos para tener el stock exacto al segundo
+      for (let i = 0; i < codigosUnicos.length; i += 60) {
+        const chunk = codigosUnicos.slice(i, i + 60).map((c) => `"${c.split('"').join('')}"`).join(",");
+        const fresh = await safeSelect(
+          "inventario_sucursales",
+          `select=codigo_barras,nombre,localizacion,existencia,precio_compra,precio_venta&sucursal_id=eq.${sid}&eliminado=eq.false&codigo_barras=in.(${encodeURIComponent(chunk)})`
+        );
+        for (const f of fresh) {
+          invMap[String(f.codigo_barras || "").trim().toLowerCase()] = f;
+        }
+      }
+    }
+    state.conteoVivoInvMap = invMap;
+    renderConteoVivoAdmin();
+
+    if (stLbl) {
+      stLbl.textContent = rows.length
+        ? `🟢 ${rows.length} producto(s) contados · ${new Date().toLocaleTimeString("es-MX")}`
+        : `⚪ Tabla vacía (sin conteos activos en esta sucursal) · ${new Date().toLocaleTimeString("es-MX")}`;
+    }
+    if (showToastMsg) {
+      toast(rows.length ? `🔄 Conteo actualizado (${rows.length} productos).` : "Tabla de conteo vacía en esta sucursal.");
+    }
+  } catch (err) {
+    if (stLbl) stLbl.textContent = `⚠ ${err.message}`;
+  }
+}
+
+function buildConteoVivoEvaluado() {
+  const rows = state.conteoVivoRows || [];
+  const invMap = state.conteoVivoInvMap || {};
+  let faltantes = 0, sobrantes = 0, cuadrados = 0, difCostoTot = 0, difVentaTot = 0, piezasTot = 0;
+  const detalle = [];
+
+  for (const r of rows) {
+    const cod = String(r.codigo_barras || "").trim();
+    const ref = invMap[cod.toLowerCase()];
+    const contado = Math.round(Number(r.cantidad_contada || 0) * 1000) / 1000;
+    const sistema = ref ? Math.round(Number(ref.existencia || 0) * 1000) / 1000 : 0;
+    const cu = ref ? Number(ref.precio_compra || 0) : 0;
+    const pv = ref ? Number(ref.precio_venta || 0) : 0;
+    const dif = Math.round((contado - sistema) * 1000) / 1000;
+    const impC = Math.round(dif * cu * 100) / 100;
+    const impV = Math.round(dif * pv * 100) / 100;
+
+    piezasTot += contado;
+    difCostoTot = Math.round((difCostoTot + impC) * 100) / 100;
+    difVentaTot = Math.round((difVentaTot + impV) * 100) / 100;
+
+    let estatus = "CUADRADO";
+    if (!ref) estatus = "NO_EN_CATALOGO";
+    else if (Math.abs(dif) < 0.001) { estatus = "CUADRADO"; cuadrados++; }
+    else if (dif < 0) { estatus = "FALTANTE"; faltantes++; }
+    else { estatus = "SOBRANTE"; sobrantes++; }
+
+    detalle.push({
+      id: r.id,
+      codigo: cod,
+      nombre: (ref && ref.nombre) || r.nombre || cod,
+      localizacion: (ref && ref.localizacion) || r.localizacion || "",
+      zona: r.zona || "Conteo General",
+      contado,
+      teorico: sistema,
+      diferencia: dif,
+      dif_costo: impC,
+      dif_venta: impV,
+      estatus,
+      usuario: r.usuario || "—",
+      notas: r.notas || "",
+      actualizado: r.ultima_actualizacion || "—"
+    });
+  }
+  return { detalle, faltantes, sobrantes, cuadrados, difCostoTot, difVentaTot, piezasTot: Math.round(piezasTot * 1000) / 1000 };
+}
+
+function renderConteoVivoAdmin() {
+  const tbody = $("tbody-conteo-vivo");
+  if (!tbody) return;
+  const ev = buildConteoVivoEvaluado();
+
+  $("kcv-skus").textContent = String(ev.detalle.length);
+  $("kcv-dif").textContent = `${ev.faltantes} / ${ev.sobrantes}`;
+  $("kcv-ok").textContent = String(ev.cuadrados);
+  $("kcv-costo").textContent = `${ev.difCostoTot >= 0 ? "+" : ""}${money(ev.difCostoTot)}`;
+
+  const chip = $("chip-conteos");
+  if (chip) {
+    chip.textContent = ev.detalle.length > 0 ? `📋 Conteo (${ev.detalle.length})` : "📋 Conteo de Mercancía";
+  }
+
+  const hasRows = ev.detalle.length > 0;
+  $("btn-cv-aprobar").disabled = !hasRows;
+  $("btn-cv-vaciar").disabled = !hasRows;
+
+  if (!hasRows) {
+    const sid = getActiveCountBranchId();
+    const nomSuc = sid ? sucursalName(sid) : "esta sucursal";
+    tbody.innerHTML = `<tr><td colspan="9" class="empty-state">⚪ La tabla de conteo de <b>${esc(nomSuc)}</b> está vacía.<br>En cuanto tus empleados escaneen productos y pulsen <b>Guardar Conteo</b> en su celular, aparecerán aquí comparados contra el sistema.</td></tr>`;
+    return;
+  }
+
+  tbody.innerHTML = ev.detalle
+    .map((it) => {
+      const difCls = it.estatus === "FALTANTE" ? "dif-neg" : it.estatus === "SOBRANTE" ? "dif-pos" : "dif-ok";
+      const zonaTxt = [it.zona, it.localizacion].filter(Boolean).join(" · ") || "—";
+      const horaTxt = String(it.actualizado || "").slice(11, 19) || it.actualizado;
+      return `<tr>
+        <td><code>${esc(it.codigo)}</code></td>
+        <td><b>${esc(it.nombre)}</b>${it.estatus === "NO_EN_CATALOGO" ? ` <span class="badge badge-warn">Nuevo</span>` : ""}</td>
+        <td>${esc(zonaTxt)}</td>
+        <td class="num"><b>${it.contado}</b></td>
+        <td class="num">${it.teorico}</td>
+        <td class="num ${difCls}">${it.diferencia > 0 ? "+" : ""}${it.diferencia}</td>
+        <td class="num ${difCls}">${it.dif_costo >= 0 ? "+" : ""}${money(it.dif_costo)}</td>
+        <td>${esc(it.usuario)}</td>
+        <td>${esc(horaTxt)}</td>
+      </tr>`;
+    })
+    .join("");
+}
+
+async function aprobarConteoVivo() {
+  const sid = getActiveCountBranchId();
+  if (!sid) return;
+  const ev = buildConteoVivoEvaluado();
+  if (!ev.detalle.length) return;
+
+  const aplicables = ev.detalle.filter((x) => x.estatus !== "NO_EN_CATALOGO");
+  const nomSuc = sucursalName(sid);
+  if (
+    !window.confirm(
+      `¿Aprobar el conteo de "${nomSuc}" y aplicar los ajustes al inventario?\n\n` +
+      `• Productos contados: ${ev.detalle.length}\n` +
+      `• Faltantes: ${ev.faltantes} | Sobrantes: ${ev.sobrantes} | Cuadrados: ${ev.cuadrados}\n` +
+      `• Impacto a costo: ${ev.difCostoTot >= 0 ? "+" : ""}${money(ev.difCostoTot)}\n\n` +
+      `Se actualizará el stock en Supabase (bajará a las cajas), se guardará en el historial y la tabla quedará vacía para el siguiente conteo.`
+    )
+  ) {
+    return;
+  }
+
+  const btn = $("btn-cv-aprobar");
+  btn.disabled = true;
+  btn.textContent = "⏳ Aplicando ajustes...";
+
+  try {
+    const ahora = nowISOFull();
+    for (const it of aplicables) {
+      await window.sivenClient.update(
+        "inventario_sucursales",
+        `sucursal_id=eq.${sid}&codigo_barras=eq.${encodeURIComponent(it.codigo)}`,
+        {
+          existencia: Number(it.contado || 0),
+          actualizado_por_admin: true,
+          ultima_actualizacion: ahora
+        }
+      );
+    }
+
+    // Archivar el conteo cerrado en el historial (`giros_datos_nube`)
+    const zonas = Array.from(new Set(ev.detalle.map((x) => x.zona).filter(Boolean))).join(", ");
+    const emps = Array.from(new Set(ev.detalle.map((x) => x.usuario).filter(Boolean))).join(", ");
+    const notas = Array.from(new Set(ev.detalle.map((x) => x.notas).filter(Boolean))).join(" | ");
+    const folio = `CNT-VIVO-${Date.now().toString().slice(-6)}`;
+
+    const historialPayload = {
+      folio,
+      fecha: ahora.slice(0, 16),
+      alcance: zonas || "Conteo Móvil",
+      usuario: emps || "EMPLEADO",
+      origen: "CONTEO_VIVO_SUCURSAL",
+      estado: "APLICADO",
+      aprobado_por: window.sivenClient.userEmail || "ADMIN",
+      fecha_aprobacion: ahora,
+      notas,
+      faltantes: ev.faltantes,
+      sobrantes: ev.sobrantes,
+      cuadrados: ev.cuadrados,
+      dif_costo_total: ev.difCostoTot,
+      dif_venta_total: ev.difVentaTot,
+      total_skus: ev.detalle.length,
+      total_piezas: ev.piezasTot,
+      detalle: ev.detalle
+    };
+
+    await window.sivenClient.insert("giros_datos_nube", {
+      sucursal_id: sid,
+      giro: "COMPRAS_AUDITORIA",
+      tipo_registro: "AUDITORIA",
+      clave_registro: folio,
+      datos_json: JSON.stringify(historialPayload),
+      eliminado: false,
+      ultima_actualizacion: ahora
+    });
+
+    // Vaciar tabla activa de esa sucursal para dejarla limpia para el siguiente conteo
+    await window.sivenClient.delete("conteo_activo_sucursales", `sucursal_id=eq.${sid}`);
+
+    toast(`✅ Conteo ${folio} aprobado y tabla de ${nomSuc} reiniciada.`);
+    await refreshAllData();
+  } catch (err) {
+    toast(`⚠ Error al aprobar: ${err.message}`);
+  } finally {
+    btn.disabled = false;
+    btn.textContent = "✔ Aprobar y Aplicar al Inventario";
+  }
+}
+
+async function vaciarConteoVivo() {
+  const sid = getActiveCountBranchId();
+  if (!sid || !state.conteoVivoRows.length) return;
+  if (!window.confirm(`¿Vaciar la tabla de conteo de "${sucursalName(sid)}" SIN modificar el inventario?`)) {
+    return;
+  }
+  try {
+    await window.sivenClient.delete("conteo_activo_sucursales", `sucursal_id=eq.${sid}`);
+    toast("🗑 Tabla de conteo vaciada sin alterar el inventario.");
+    await fetchActiveCountOnly(false);
+  } catch (err) {
+    toast(`⚠ Error al vaciar: ${err.message}`);
+  }
+}
+
+function exportConteoVivoCsv() {
+  const sid = getActiveCountBranchId();
+  const ev = buildConteoVivoEvaluado();
+  if (!ev.detalle.length) {
+    toast("La tabla de conteo está vacía.");
+    return;
+  }
+  const lines = ['"Codigo","Producto","Zona / Estante","Conteo","Sistema","Diferencia","Impacto Costo","Empleado","Actualizado"'];
+  for (const it of ev.detalle) {
+    const row = [
+      it.codigo, it.nombre, [it.zona, it.localizacion].filter(Boolean).join(" - "),
+      it.contado, it.teorico, it.diferencia, it.dif_costo, it.usuario, it.actualizado
+    ].map((v) => `"${String(v == null ? "" : v).split('"').join('""')}"`);
+    lines.push(row.join(","));
+  }
+  const blob = new Blob(["\uFEFF" + lines.join("\r\n")], { type: "text/csv;charset=utf-8;" });
+  const a = document.createElement("a");
+  a.href = URL.createObjectURL(blob);
+  const safeSuc = sucursalName(sid).replace(/[^a-zA-Z0-9_-]+/g, "_");
+  a.download = `SIVEN_Conteo_${safeSuc}_${todayISO()}.csv`;
+  a.click();
+  URL.revokeObjectURL(a.href);
+  toast("📗 Tabla de conteo exportada a CSV.");
+}
+
 // ==================== CONTEOS DE MERCANCÍA (REVISIÓN Y APROBACIÓN ADMIN) ====================
 function renderConteosAdmin() {
   const tbody = $("tbody-conteos");
@@ -645,8 +954,8 @@ function renderConteosAdmin() {
     return (d.estado || "PENDIENTE_REVISION") === "PENDIENTE_REVISION";
   }).length;
   const chip = $("chip-conteos");
-  if (chip) {
-    chip.textContent = pendientes > 0 ? `📋 Conteos (${pendientes} nuevos)` : "📋 Conteos / Auditorías";
+  if (chip && !(state.conteoVivoRows && state.conteoVivoRows.length)) {
+    chip.textContent = pendientes > 0 ? `📋 Conteos (${pendientes})` : "📋 Conteo de Mercancía";
   }
 
   if (!rows.length) {
@@ -1426,6 +1735,7 @@ function bindEvents() {
 
   const handleLogout = () => {
     clearInterval(state.liveTimer);
+    clearInterval(state.liveConteoTimer);
     if (window.SivenConteoMovil) window.SivenConteoMovil.close();
     window.sivenClient.signOut();
     showLoginScreen();
@@ -1434,6 +1744,21 @@ function bindEvents() {
   $("btn-emp-logout").addEventListener("click", handleLogout);
   $("btn-cd-aprobar").addEventListener("click", aprobarYAplicarConteo);
   $("btn-cd-csv").addEventListener("click", exportConteoDetailCsv);
+  $("sel-conteo-sucursal").addEventListener("change", () => fetchActiveCountOnly(false));
+  $("btn-ref-conteo-vivo").addEventListener("click", () => fetchActiveCountOnly(true));
+  $("btn-cv-aprobar").addEventListener("click", aprobarConteoVivo);
+  $("btn-cv-vaciar").addEventListener("click", vaciarConteoVivo);
+  $("btn-cv-csv").addEventListener("click", exportConteoVivoCsv);
+  $("chk-live-conteo").addEventListener("change", (e) => {
+    clearInterval(state.liveConteoTimer);
+    if (e.target.checked) {
+      fetchActiveCountOnly(false);
+      state.liveConteoTimer = setInterval(() => {
+        if (state.activeTab === "conteos") fetchActiveCountOnly(false);
+      }, 15000);
+      toast("🟢 Conteo en vivo activado (solo consulta esta tabla ligera cada 15s).");
+    }
+  });
 
   $("btn-refresh-top").addEventListener("click", refreshAllData);
   $("btn-export-csv").addEventListener("click", exportActiveTabCsv);

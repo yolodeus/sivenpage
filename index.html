@@ -217,26 +217,42 @@
         </div>
       </div>
 
-      <!-- Lista de Productos Contados -->
+      <!-- Tabla Editable de Productos Contados -->
       <section class="section-card">
         <div class="section-header">
-          <h2 class="section-title">📋 Lista del Conteo Actual</h2>
+          <h2 class="section-title">📋 Tu Tabla de Conteo (editable si te equivocas)</h2>
           <button type="button" id="btn-emp-clear-draft" class="btn btn-soft btn-sm">🗑 Limpiar</button>
         </div>
-        <div id="emp-count-list">
-          <div class="empty-state">Todavía no has escaneado ningún artículo. Presiona <b>Iniciar Escáner</b> o escribe un código arriba.</div>
+        <div id="emp-empty-table" class="empty-state">
+          Todavía no has escaneado ningún artículo. Presiona <b>Iniciar Escáner</b> o escribe un código arriba.
+        </div>
+        <div id="emp-table-wrap" class="table-wrap hidden">
+          <table class="siven-table" style="min-width:420px;">
+            <thead>
+              <tr>
+                <th>Producto</th>
+                <th>Conteo (Editable)</th>
+                <th>Estado</th>
+                <th style="text-align:center;">Quitar</th>
+              </tr>
+            </thead>
+            <tbody id="tbody-emp-conteo"></tbody>
+          </table>
         </div>
       </section>
 
-      <!-- Notas y Envío Final -->
+      <!-- Notas y Botón Guardar Conteo -->
       <section class="section-card">
         <div class="field">
           <label for="emp-notas">Observaciones para el Administrador (Opcional)</label>
-          <textarea id="emp-notas" rows="2" placeholder="Ej. Se encontraron 2 cajas dañadas en bodega..."></textarea>
+          <textarea id="emp-notas" rows="2" placeholder="Ej. Pasillo PVC terminado / 2 cajas dañadas..."></textarea>
         </div>
         <button type="button" id="btn-emp-submit-count" class="btn btn-accent btn-block">
-          ✅ Finalizar y Enviar Conteo al Administrador
+          💾 Guardar Conteo
         </button>
+        <div style="font-size:11.5px;color:#64748b;margin-top:8px;text-align:center;">
+          Al pulsar <b>Guardar Conteo</b> se suben solo los cambios nuevos o editados (ahorra megas). Si te equivocaste en una cantidad, corrígela en la tabla y vuelve a pulsar <b>Guardar Conteo</b>.
+        </div>
       </section>
     </main>
   </div>
@@ -426,14 +442,75 @@
         </div>
       </section>
 
-      <!-- TAB NUEVA: CONTEOS / AUDITORÍAS RECIBIDOS DE EMPLEADOS -->
+      <!-- TAB DEDICADA: CONTEO DE MERCANCÍA POR SUCURSAL (CONTEO vs SISTEMA) -->
       <section id="tab-conteos" class="tab-panel hidden">
         <div class="section-card">
           <div class="section-header">
-            <h2 class="section-title">📋 Conteos de Mercancía Recibidos (Móvil y PC)</h2>
+            <h2 class="section-title">📋 Tabla de Conteo de Mercancía por Sucursal</h2>
+            <div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center;">
+              <label style="display:flex;align-items:center;gap:5px;font-size:12px;font-weight:700;color:#071525;">
+                <input type="checkbox" id="chk-live-conteo" /> En vivo (15s · ligero)
+              </label>
+              <button type="button" id="btn-ref-conteo-vivo" class="btn btn-cyan btn-sm">🔄 Actualizar Solo Conteo</button>
+            </div>
           </div>
-          <div class="hint-box">
-            Aquí llegan automáticamente los conteos ciegos que realizan tus empleados con su celular. Toca <b>Ver / Aprobar</b> para revisar faltantes, sobrantes e impacto en dinero, y aplicar el ajuste al stock en 1 clic.
+
+          <div class="live-count-bar">
+            <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;flex:1;">
+              <label for="sel-conteo-sucursal" style="font-weight:800;font-size:12.5px;color:#071525;">🏢 Sucursal a supervisar:</label>
+              <select id="sel-conteo-sucursal" style="padding:7px 10px;border:1.5px solid #00a8cc;border-radius:9px;font-weight:700;font-size:13px;background:#fff;min-width:210px;"></select>
+            </div>
+            <span id="lbl-conteo-vivo-status" style="font-size:11.5px;color:#475569;font-weight:600;">Selecciona una sucursal</span>
+          </div>
+
+          <div class="live-count-kpis">
+            <div class="kpi-card">
+              <div class="kpi-label">📦 Productos Contados</div>
+              <div id="kcv-skus" class="kpi-value c-cyan">0</div>
+            </div>
+            <div class="kpi-card">
+              <div class="kpi-label">🔴 Faltantes / 🔵 Sobrantes</div>
+              <div id="kcv-dif" class="kpi-value c-danger">0 / 0</div>
+            </div>
+            <div class="kpi-card">
+              <div class="kpi-label">✅ Cuadrados</div>
+              <div id="kcv-ok" class="kpi-value c-ok">0</div>
+            </div>
+            <div class="kpi-card">
+              <div class="kpi-label">💰 Impacto Costo ($)</div>
+              <div id="kcv-costo" class="kpi-value c-purple">$0.00</div>
+            </div>
+          </div>
+
+          <div class="table-wrap">
+            <table class="siven-table">
+              <thead>
+                <tr>
+                  <th>Código</th>
+                  <th>Producto</th>
+                  <th>Zona / Estante</th>
+                  <th class="num">Conteo</th>
+                  <th class="num">Sistema</th>
+                  <th class="num">Diferencia</th>
+                  <th class="num">Impacto $</th>
+                  <th>Empleado</th>
+                  <th>Guardado</th>
+                </tr>
+              </thead>
+              <tbody id="tbody-conteo-vivo"></tbody>
+            </table>
+          </div>
+
+          <div style="display:flex;gap:8px;flex-wrap:wrap;justify-content:flex-end;margin-top:12px;">
+            <button type="button" id="btn-cv-csv" class="btn btn-soft btn-sm">📗 Exportar Tabla CSV</button>
+            <button type="button" id="btn-cv-vaciar" class="btn btn-danger btn-sm">🗑 Vaciar Conteo sin Aplicar</button>
+            <button type="button" id="btn-cv-aprobar" class="btn btn-accent btn-sm">✔ Aprobar y Aplicar al Inventario</button>
+          </div>
+        </div>
+
+        <div class="section-card">
+          <div class="section-header">
+            <h2 class="section-title">🗂 Historial de Conteos Cerrados / Auditorías</h2>
           </div>
           <div class="table-wrap">
             <table class="siven-table">

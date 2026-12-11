@@ -465,6 +465,87 @@ class SivenSupabaseClient {
     return { ok: true, folio, total_skus: detalle.length, total_piezas: payloadJson.total_piezas };
   }
 
+  // ==================== CONTEO ACTIVO INCREMENTAL (BAJO CONSUMO DE MEGAS) ====================
+  async saveActiveCountIncremental(zona, notas, itemsDelta, deletedCodes = []) {
+    if (!this.empSession) throw new Error("Sesión de empleado no activa.");
+    const emp = this.empSession;
+
+    // 1. Vía RPC segura (funciona con RLS activado)
+    if (emp.viaRpc) {
+      const res = await fetch(`${this.url}/rest/v1/rpc/siven_pwa_guardar_conteo_activo`, {
+        method: "POST",
+        headers: this.getHeaders({}, true),
+        body: JSON.stringify({
+          p_usuario: emp.usuario,
+          p_password: emp.password,
+          p_zona: zona || "Conteo General",
+          p_notas: notas || "",
+          p_items: itemsDelta || [],
+          p_eliminados: deletedCodes || []
+        })
+      });
+      if (res.ok) {
+        const data = await res.json();
+        if (!data || !data.ok) throw new Error((data && data.mensaje) || "No se pudo guardar el conteo.");
+        return data;
+      }
+      const errJ = await res.json().catch(() => ({}));
+      if (res.status !== 404 && errJ.code !== "PGRST202") {
+        throw new Error(errJ.message || `Error HTTP ${res.status} al guardar conteo.`);
+      }
+      // Si el servidor aún no tiene la función RPC v1.3, avisar claramente
+      throw new Error("Actualiza supabase_seguridad_pwa.sql (v1.3) en tu SQL Editor de Supabase para habilitar el Conteo Activo por Sucursal.");
+    }
+
+    // 2. Respaldo directo (modo pruebas sin RLS): solo envía los renglones modificados (delta)
+    const now = new Date();
+    const pad = (n) => String(n).padStart(2, "0");
+    const ahora = `${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())} ${pad(now.getHours())}:${pad(now.getMinutes())}:${pad(now.getSeconds())}`;
+
+    if (Array.isArray(deletedCodes) && deletedCodes.length > 0) {
+      for (const codDel of deletedCodes) {
+        await this.request(
+          `conteo_activo_sucursales?sucursal_id=eq.${emp.sucursal_id}&codigo_barras=eq.${encodeURIComponent(codDel)}`,
+          { method: "DELETE", forceAnon: true }
+        );
+      }
+    }
+
+    if (Array.isArray(itemsDelta) && itemsDelta.length > 0) {
+      const rows = itemsDelta.map((it) => ({
+        sucursal_id: emp.sucursal_id,
+        codigo_barras: String(it.codigo || "").trim(),
+        nombre: String(it.nombre || it.codigo || "").slice(0, 220),
+        localizacion: String(it.localizacion || "").slice(0, 200),
+        zona: String(zona || "Conteo General").slice(0, 150),
+        cantidad_contada: Math.round(Number(it.cantidad || 0) * 1000) / 1000,
+        usuario: String(emp.usuario || "EMPLEADO").toUpperCase().slice(0, 80),
+        notas: String(notas || "").slice(0, 400),
+        ultima_actualizacion: ahora
+      }));
+      await this.request("conteo_activo_sucursales?on_conflict=sucursal_id,codigo_barras", {
+        method: "POST",
+        forceAnon: true,
+        headers: { Prefer: "resolution=merge-duplicates,return=minimal" },
+        body: rows
+      });
+    }
+
+    return {
+      ok: true,
+      guardados: (itemsDelta || []).length,
+      eliminados: (deletedCodes || []).length,
+      hora: ahora.slice(11, 19)
+    };
+  }
+
+  async delete(table, filterQuery) {
+    return this.request(`${table}?${filterQuery}`, {
+      method: "DELETE",
+      headers: { Prefer: "return=minimal" }
+    });
+  }
+
   // ==================== REFRESH / LOGOUT / REST ====================
   async refreshSessionIfNeeded() {
     if (this.sessionType !== "admin" || this.authMode !== "auth" || !this.refreshToken) return false;

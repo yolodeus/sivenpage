@@ -1,25 +1,23 @@
 /**
- * conteo.js — Terminal Portátil de Conteo Ciego de Mercancía (estilo handheld OXXO).
+ * conteo.js — Terminal Portátil de Conteo Ciego de Mercancía (estilo handheld OXXO · v1.3).
  *
- * Características:
- * - Solo disponible para la sesión de Empleado (sin acceso a ventas, dinero ni panel admin).
- * - Conteo 100% ciego: nunca muestra existencias teóricas ni precios.
- * - Escáner continuo con cámara trasera:
- *     * Usa BarcodeDetector nativo (ultrarrápido en Android Chrome).
- *     * Respaldo automático con Html5Qrcode para iPhone Safari.
- * - También compatible con escáner Bluetooth/USB o búsqueda manual por nombre/código.
- * - Pitido (Beep) estilo caja/OXXO vía Web Audio API + vibración táctil en Android.
- * - Dos modos: "Escaneo +1 (Rápido)" y "Preguntar Cantidad" (ideal para cajas/paquetes).
- * - Autoguardado local en el celular para no perder el conteo si se apaga la pantalla.
+ * Ahorro máximo de megas en Supabase (Diseño Incremental):
+ * - Descarga el catálogo ciego 1 sola vez al iniciar sesión (SIN stock teórico ni precios).
+ * - Mientras el empleado escanea o edita cantidades en su tabla, todo ocurre localmente (0 KB de red).
+ * - Al presionar "💾 Guardar Conteo", envía ÚNICAMENTE los renglones nuevos, editados o eliminados
+ *   a la tabla activa de su sucursal (`conteo_activo_sucursales`) en una sola petición compacta.
+ * - Si se equivoca en una cantidad (incluso después de guardar), edita el número directo en la tabla
+ *   y vuelve a presionar "💾 Guardar Conteo" para corregir ese renglón en la pantalla del dueño.
  */
 
 window.SivenConteoMovil = (function () {
-  const DRAFT_KEY_PREFIX = "siven_conteo_draft_v1_";
+  const DRAFT_KEY_PREFIX = "siven_conteo_draft_v13_";
 
   const st = {
     catalog: [],       // [{ codigo_barras, clave_alterna, nombre, departamento, categoria, localizacion, unidad_venta, es_granel }]
     byCode: {},        // mapa normalizado codigo -> item
-    counts: {},        // { codigo: { codigo, nombre, localizacion, departamento, cantidad, actualizado_en, no_en_catalogo } }
+    counts: {},        // { codigo: { codigo, nombre, localizacion, departamento, cantidad, actualizado_en, no_en_catalogo, dirty, synced } }
+    deletedCodes: [],  // códigos que estaban sincronizados y el empleado borró de su tabla
     lastCode: "",
     scanMode: "rapid", // "rapid" (+1) | "ask" (preguntar cantidad)
     soundOn: true,
@@ -50,7 +48,7 @@ window.SivenConteoMovil = (function () {
     el.textContent = msg;
     el.classList.remove("hidden");
     clearTimeout(el._t);
-    el._t = setTimeout(() => el.classList.add("hidden"), 2800);
+    el._t = setTimeout(() => el.classList.add("hidden"), 3000);
   }
 
   function playBeep(ok = true) {
@@ -100,6 +98,7 @@ window.SivenConteoMovil = (function () {
         draftStorageKey(),
         JSON.stringify({
           counts: st.counts,
+          deletedCodes: st.deletedCodes,
           lastCode: st.lastCode,
           depto: $("emp-sel-depto") ? $("emp-sel-depto").value : "Conteo General",
           pasillo: $("emp-inp-pasillo") ? $("emp-inp-pasillo").value : "",
@@ -111,12 +110,14 @@ window.SivenConteoMovil = (function () {
 
   function loadDraft() {
     st.counts = {};
+    st.deletedCodes = [];
     st.lastCode = "";
     try {
       const raw = localStorage.getItem(draftStorageKey());
       if (!raw) return;
       const d = JSON.parse(raw);
       if (d && typeof d.counts === "object") st.counts = d.counts || {};
+      if (d && Array.isArray(d.deletedCodes)) st.deletedCodes = d.deletedCodes;
       if (d && d.lastCode) st.lastCode = d.lastCode;
       if (d && d.pasillo && $("emp-inp-pasillo")) $("emp-inp-pasillo").value = d.pasillo;
       if (d && d.notas && $("emp-notas")) $("emp-notas").value = d.notas;
@@ -128,10 +129,14 @@ window.SivenConteoMovil = (function () {
   }
 
   function clearDraft(confirmFirst = true) {
-    if (confirmFirst && Object.keys(st.counts).length > 0) {
-      if (!window.confirm("¿Seguro que deseas borrar todo el conteo actual sin enviarlo?")) return;
+    const hasItems = Object.keys(st.counts).length > 0;
+    if (confirmFirst && hasItems) {
+      if (!window.confirm("¿Limpiar tu lista local de conteo en este celular?\n\n(Lo que ya guardaste en la nube seguirá visible para el Administrador hasta que él cierre el conteo).")) {
+        return;
+      }
     }
     st.counts = {};
+    st.deletedCodes = [];
     st.lastCode = "";
     if ($("emp-notas")) $("emp-notas").value = "";
     if ($("emp-inp-pasillo")) $("emp-inp-pasillo").value = "";
@@ -170,7 +175,7 @@ window.SivenConteoMovil = (function () {
       if (Array.from(sel.options).some((o) => o.value === prevVal)) sel.value = prevVal;
 
       $("emp-cat-badge").textContent = `${st.catalog.length} artículos`;
-      notify(`📦 Catálogo listo (${st.catalog.length} artículos).`);
+      notify(`📦 Catálogo ciego listo (${st.catalog.length} artículos).`);
     } catch (err) {
       $("emp-cat-badge").textContent = "Error catálogo";
       notify(`⚠ Error al cargar catálogo: ${err.message}`);
@@ -182,13 +187,18 @@ window.SivenConteoMovil = (function () {
     if (!cod) return;
     const prev = st.counts[cod];
     const nuevaCant = Math.max(0, Math.round(((prev ? Number(prev.cantidad) : 0) + Number(deltaQty || 1)) * 1000) / 1000);
+    // Si estaba marcado para eliminar, quitarlo de deletedCodes
+    st.deletedCodes = st.deletedCodes.filter((c) => c !== cod);
+
     st.counts[cod] = {
       codigo: cod,
-      nombre: prodObj.nombre || cod,
-      localizacion: prodObj.localizacion || "",
-      departamento: prodObj.departamento || "",
+      nombre: prodObj.nombre || (prev && prev.nombre) || cod,
+      localizacion: prodObj.localizacion || (prev && prev.localizacion) || "",
+      departamento: prodObj.departamento || (prev && prev.departamento) || "",
       cantidad: nuevaCant,
-      no_en_catalogo: Boolean(prodObj.no_en_catalogo),
+      no_en_catalogo: Boolean(prodObj.no_en_catalogo || (prev && prev.no_en_catalogo)),
+      synced: Boolean(prev && prev.synced),
+      dirty: true,
       actualizado_en: Date.now()
     };
     st.lastCode = cod;
@@ -197,15 +207,37 @@ window.SivenConteoMovil = (function () {
     renderCountUI();
   }
 
-  function setExactCount(cod, qty) {
-    if (!st.counts[cod]) return;
-    const n = Math.max(0, Math.round(Number(qty || 0) * 1000) / 1000);
-    if (n <= 0) {
-      delete st.counts[cod];
-      if (st.lastCode === cod) st.lastCode = Object.keys(st.counts)[0] || "";
-    } else {
-      st.counts[cod].cantidad = n;
-      st.counts[cod].actualizado_en = Date.now();
+  function setExactCount(cod, qty, allowZeroDelete = false) {
+    const item = st.counts[cod];
+    if (!item) return;
+    const parsed = Number(String(qty == null ? "" : qty).replace(",", "."));
+    if (Number.isNaN(parsed) || parsed < 0) return;
+    const n = Math.round(parsed * 1000) / 1000;
+
+    if (n <= 0 && allowZeroDelete) {
+      removeItemFromCount(cod, false);
+      return;
+    }
+
+    item.cantidad = n;
+    item.dirty = true;
+    item.actualizado_en = Date.now();
+    saveDraft();
+    renderCountUI();
+  }
+
+  function removeItemFromCount(cod, askConfirm = true) {
+    const item = st.counts[cod];
+    if (!item) return;
+    if (askConfirm && !window.confirm(`¿Quitar "${item.nombre}" de tu lista de conteo?`)) {
+      return;
+    }
+    if (item.synced && !st.deletedCodes.includes(cod)) {
+      st.deletedCodes.push(cod);
+    }
+    delete st.counts[cod];
+    if (st.lastCode === cod) {
+      st.lastCode = Object.keys(st.counts)[0] || "";
     }
     saveDraft();
     renderCountUI();
@@ -260,13 +292,37 @@ window.SivenConteoMovil = (function () {
     }, 60);
   }
 
+  function countPendingChanges() {
+    let dirtyItems = 0;
+    for (const it of Object.values(st.counts)) {
+      if (it.dirty || !it.synced) dirtyItems++;
+    }
+    return dirtyItems + st.deletedCodes.length;
+  }
+
   function renderCountUI() {
     const entries = Object.values(st.counts).sort((a, b) => (b.actualizado_en || 0) - (a.actualizado_en || 0));
     const totalSkus = entries.length;
     const totalPiezas = Math.round(entries.reduce((acc, x) => acc + Number(x.cantidad || 0), 0) * 1000) / 1000;
+    const pendCount = countPendingChanges();
 
     $("emp-kpi-skus").textContent = String(totalSkus);
     $("emp-kpi-piezas").textContent = String(totalPiezas);
+
+    // Actualizar texto y color del botón principal Guardar Conteo
+    const btnSave = $("btn-emp-submit-count");
+    if (btnSave) {
+      if (pendCount > 0) {
+        btnSave.textContent = `💾 Guardar Conteo (${pendCount} cambio${pendCount === 1 ? "" : "s"} pendiente${pendCount === 1 ? "" : "s"})`;
+        btnSave.className = "btn btn-accent btn-block";
+      } else if (totalSkus > 0) {
+        btnSave.textContent = "✅ Conteo Guardado en la Nube (sin cambios pendientes)";
+        btnSave.className = "btn btn-primary btn-block";
+      } else {
+        btnSave.textContent = "💾 Guardar Conteo";
+        btnSave.className = "btn btn-accent btn-block";
+      }
+    }
 
     // Tarjeta del último artículo escaneado
     const lastCard = $("emp-last-card");
@@ -281,47 +337,81 @@ window.SivenConteoMovil = (function () {
       lastCard.classList.add("hidden");
     }
 
-    // Lista de artículos contados
-    const listEl = $("emp-count-list");
+    // Tabla editable de productos contados
+    const tbody = $("tbody-emp-conteo");
+    const emptyBox = $("emp-empty-table");
+    const tableWrap = $("emp-table-wrap");
+
     if (!entries.length) {
-      listEl.innerHTML = `<div class="empty-state">Todavía no has escaneado ningún artículo. Presiona <b>Iniciar Escáner</b> o escribe un código arriba.</div>`;
+      if (emptyBox) emptyBox.classList.remove("hidden");
+      if (tableWrap) tableWrap.classList.add("hidden");
+      if (tbody) tbody.innerHTML = "";
       return;
     }
 
-    listEl.innerHTML = entries
-      .map(
-        (it) => `<div class="count-item-row">
-          <div style="min-width:0;flex:1;">
-            <div style="font-weight:800;font-size:13px;color:#071525;">${esc(it.nombre)}</div>
+    if (emptyBox) emptyBox.classList.add("hidden");
+    if (tableWrap) tableWrap.classList.remove("hidden");
+
+    tbody.innerHTML = entries
+      .map((it) => {
+        const badgeEstado = (it.dirty || !it.synced)
+          ? `<span class="sync-pill-pending">Pendiente</span>`
+          : `<span class="sync-pill-saved">Guardado</span>`;
+        return `<tr>
+          <td>
+            <div style="font-weight:800;font-size:12.5px;color:#071525;">${esc(it.nombre)}</div>
             <div style="font-size:11px;color:#64748b;">
               <code>${esc(it.codigo)}</code>${it.localizacion ? ` · 📍 ${esc(it.localizacion)}` : ""}
               ${it.no_en_catalogo ? ` · <span class="badge badge-warn">Nuevo</span>` : ""}
             </div>
-          </div>
-          <div class="count-item-controls">
-            <button type="button" class="mini-step-btn" style="background:#fee2e2;color:#991b1b;" data-c-minus="${esc(it.codigo)}">−</button>
-            <span style="min-width:36px;text-align:center;font-weight:800;font-size:15px;color:#071525;">${it.cantidad}</span>
-            <button type="button" class="mini-step-btn" style="background:#dcfce7;color:#166534;" data-c-plus="${esc(it.codigo)}">+</button>
-          </div>
-        </div>`
-      )
+          </td>
+          <td style="white-space:nowrap;">
+            <div class="count-item-controls">
+              <button type="button" class="mini-step-btn" style="background:#fee2e2;color:#991b1b;" data-c-minus="${esc(it.codigo)}">−</button>
+              <input type="number" step="0.001" min="0" class="emp-qty-edit" data-c-input="${esc(it.codigo)}" value="${it.cantidad}" aria-label="Cantidad contada" />
+              <button type="button" class="mini-step-btn" style="background:#dcfce7;color:#166534;" data-c-plus="${esc(it.codigo)}">+</button>
+            </div>
+          </td>
+          <td>${badgeEstado}</td>
+          <td style="text-align:center;">
+            <button type="button" class="mini-step-btn" style="background:#f1f5f9;color:#dc2626;" title="Quitar renglón" data-c-del="${esc(it.codigo)}">🗑</button>
+          </td>
+        </tr>`;
+      })
       .join("");
 
-    listEl.querySelectorAll("button[data-c-minus]").forEach((b) => {
+    tbody.querySelectorAll("button[data-c-minus]").forEach((b) => {
       b.addEventListener("click", () => {
         const c = b.dataset.cMinus;
-        if (st.counts[c]) setExactCount(c, Number(st.counts[c].cantidad) - 1);
+        if (st.counts[c]) {
+          st.lastCode = c;
+          setExactCount(c, Math.max(0, Number(st.counts[c].cantidad) - 1), false);
+        }
       });
     });
-    listEl.querySelectorAll("button[data-c-plus]").forEach((b) => {
+
+    tbody.querySelectorAll("button[data-c-plus]").forEach((b) => {
       b.addEventListener("click", () => {
         const c = b.dataset.cPlus;
         if (st.counts[c]) {
           st.lastCode = c;
-          setExactCount(c, Number(st.counts[c].cantidad) + 1);
+          setExactCount(c, Number(st.counts[c].cantidad) + 1, false);
           playBeep(true);
         }
       });
+    });
+
+    tbody.querySelectorAll("input[data-c-input]").forEach((inp) => {
+      inp.addEventListener("change", () => {
+        const c = inp.dataset.cInput;
+        st.lastCode = c;
+        setExactCount(c, inp.value, false);
+        notify("✏ Cantidad editada. Pulsa 'Guardar Conteo' para actualizarla.");
+      });
+    });
+
+    tbody.querySelectorAll("button[data-c-del]").forEach((b) => {
+      b.addEventListener("click", () => removeItemFromCount(b.dataset.cDel, true));
     });
   }
 
@@ -371,12 +461,10 @@ window.SivenConteoMovil = (function () {
     });
   }
 
-  // ==================== ESCÁNER CONTINUO DE CÁMARA (ANDROID + IPHONE) ====================
+  // ==================== ESCÁNER CONTINUO DE CÁMARA ====================
   function onCameraCodeDetected(rawValue) {
     const now = Date.now();
-    // Pausa de seguridad de 1.3s para no contar el mismo código 10 veces por segundo
     if (rawValue === st.lastScannedRaw && now - st.lastScannedAt < 1300) return;
-    // No escanear mientras esté abierto el modal de captura de cantidad
     if (!$("modal-emp-qty").classList.contains("hidden")) return;
 
     st.lastScannedRaw = rawValue;
@@ -390,7 +478,6 @@ window.SivenConteoMovil = (function () {
     const pill = $("emp-scanner-pill");
     pill.textContent = "⏳ Activando cámara trasera...";
 
-    // 1. Motor preferido: BarcodeDetector nativo (Android Chrome — rapidísimo y liviano)
     if ("BarcodeDetector" in window && navigator.mediaDevices && navigator.mediaDevices.getUserMedia) {
       try {
         const stream = await navigator.mediaDevices.getUserMedia({
@@ -430,7 +517,6 @@ window.SivenConteoMovil = (function () {
       }
     }
 
-    // 2. Respaldo para iPhone Safari / Firefox: Html5Qrcode
     if (window.Html5Qrcode) {
       try {
         $("emp-scanner-video").classList.add("hidden");
@@ -480,43 +566,48 @@ window.SivenConteoMovil = (function () {
     $("btn-emp-toggle-cam").className = "btn btn-primary";
   }
 
-  // ==================== ENVÍO FINAL AL ADMINISTRADOR ====================
-  async function submitCountToAdmin() {
+  // ==================== GUARDAR CONTEO INCREMENTAL EN SUPABASE ====================
+  async function saveCountToBranchTable() {
     const entries = Object.values(st.counts);
-    if (!entries.length) {
-      notify("⚠ Escanea al menos un producto antes de enviar el conteo.");
+    const itemsDelta = entries.filter((x) => x.dirty || !x.synced);
+    const deletedCodes = st.deletedCodes.slice();
+
+    if (!itemsDelta.length && !deletedCodes.length) {
+      if (!entries.length) {
+        notify("⚠ Escanea al menos un producto antes de guardar.");
+      } else {
+        notify("✅ Todos los productos de tu tabla ya están guardados.");
+      }
       return;
     }
-    const totalPiezas = Math.round(entries.reduce((a, x) => a + Number(x.cantidad || 0), 0) * 1000) / 1000;
+
     const depto = $("emp-sel-depto").value || "Conteo General";
     const pasillo = $("emp-inp-pasillo").value.trim();
-    const alcance = pasillo ? `${depto} · ${pasillo}` : depto;
+    const zona = pasillo ? `${depto} · ${pasillo}` : depto;
     const notas = $("emp-notas").value.trim();
-
-    if (
-      !window.confirm(
-        `¿Enviar conteo al Administrador?\n\n• Zona: ${alcance}\n• Artículos distintos: ${entries.length}\n• Total de piezas contadas: ${totalPiezas}\n\nDespués de enviarlo, el dueño revisará las diferencias y aplicará los ajustes.`
-      )
-    ) {
-      return;
-    }
 
     const btn = $("btn-emp-submit-count");
     btn.disabled = true;
-    btn.textContent = "⏳ Enviando conteo a Supabase...";
+    btn.textContent = "⏳ Guardando cambios en Supabase...";
 
     try {
-      await stopCameraScanner();
-      const res = await window.sivenClient.submitBlindCountFromEmployee(alcance, notas, entries);
-      clearDraft(false);
-      window.alert(
-        `✅ ¡Conteo enviado correctamente!\n\n• Folio: ${res.folio}\n• Productos contados: ${res.total_skus}\n• Total piezas: ${res.total_piezas}\n\nEl Administrador ya puede revisarlo desde su Panel.`
-      );
+      const res = await window.sivenClient.saveActiveCountIncremental(zona, notas, itemsDelta, deletedCodes);
+      // Marcar como guardados los renglones enviados (sin borrar la tabla para que pueda seguir editando si se equivocó!)
+      for (const it of itemsDelta) {
+        if (st.counts[it.codigo]) {
+          st.counts[it.codigo].synced = true;
+          st.counts[it.codigo].dirty = false;
+        }
+      }
+      st.deletedCodes = [];
+      saveDraft();
+      renderCountUI();
+      notify(`✅ Guardado en la tabla de tu sucursal (${res.guardados || itemsDelta.length} actualizado(s)).`);
     } catch (err) {
-      notify(`⚠ Error al enviar: ${err.message}`);
+      notify(`⚠ Error al guardar: ${err.message}`);
     } finally {
       btn.disabled = false;
-      btn.textContent = "✅ Finalizar y Enviar Conteo al Administrador";
+      renderCountUI();
     }
   }
 
@@ -528,14 +619,14 @@ window.SivenConteoMovil = (function () {
       st.scanMode = "rapid";
       $("btn-scan-mode-rapid").classList.add("active");
       $("btn-scan-mode-ask").classList.remove("active");
-      notify("⚡ Modo rápido: cada escaneo suma +1 automáticamente.");
+      notify("⚡ Modo rápido: cada escaneo suma +1.");
     });
 
     $("btn-scan-mode-ask").addEventListener("click", () => {
       st.scanMode = "ask";
       $("btn-scan-mode-ask").classList.add("active");
       $("btn-scan-mode-rapid").classList.remove("active");
-      notify("🔢 Modo cantidad: te preguntará cuántas piezas al escanear.");
+      notify("🔢 Modo cantidad: pregunta cuántas piezas al escanear.");
     });
 
     $("btn-emp-toggle-cam").addEventListener("click", () => {
@@ -574,23 +665,23 @@ window.SivenConteoMovil = (function () {
 
     $("btn-last-minus").addEventListener("click", () => {
       if (st.lastCode && st.counts[st.lastCode]) {
-        setExactCount(st.lastCode, Number(st.counts[st.lastCode].cantidad) - 1);
+        setExactCount(st.lastCode, Math.max(0, Number(st.counts[st.lastCode].cantidad) - 1), false);
       }
     });
     $("btn-last-plus").addEventListener("click", () => {
       if (st.lastCode && st.counts[st.lastCode]) {
-        setExactCount(st.lastCode, Number(st.counts[st.lastCode].cantidad) + 1);
+        setExactCount(st.lastCode, Number(st.counts[st.lastCode].cantidad) + 1, false);
         playBeep(true);
       }
     });
     $("btn-last-plus5").addEventListener("click", () => {
       if (st.lastCode && st.counts[st.lastCode]) {
-        setExactCount(st.lastCode, Number(st.counts[st.lastCode].cantidad) + 5);
+        setExactCount(st.lastCode, Number(st.counts[st.lastCode].cantidad) + 5, false);
         playBeep(true);
       }
     });
     $("inp-last-qty").addEventListener("change", (e) => {
-      if (st.lastCode) setExactCount(st.lastCode, e.target.value);
+      if (st.lastCode) setExactCount(st.lastCode, e.target.value, false);
     });
 
     $("form-emp-qty").addEventListener("submit", (e) => {
@@ -608,7 +699,7 @@ window.SivenConteoMovil = (function () {
     $("emp-notas").addEventListener("input", saveDraft);
     $("btn-emp-clear-draft").addEventListener("click", () => clearDraft(true));
     $("btn-emp-reload-cat").addEventListener("click", loadBlindCatalog);
-    $("btn-emp-submit-count").addEventListener("click", submitCountToAdmin);
+    $("btn-emp-submit-count").addEventListener("click", saveCountToBranchTable);
   }
 
   async function open() {

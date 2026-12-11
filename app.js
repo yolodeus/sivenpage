@@ -787,6 +787,7 @@ function renderConteoVivoAdmin() {
 
   const hasRows = ev.detalle.length > 0;
   $("btn-cv-aprobar").disabled = !hasRows;
+  $("btn-cv-aprobar-sin").disabled = !hasRows;
   $("btn-cv-vaciar").disabled = !hasRows;
 
   if (!hasRows) {
@@ -816,49 +817,74 @@ function renderConteoVivoAdmin() {
     .join("");
 }
 
-async function aprobarConteoVivo() {
+async function aprobarConteoVivo(actualizarInventario = true) {
   const sid = getActiveCountBranchId();
   if (!sid) return;
   const ev = buildConteoVivoEvaluado();
   if (!ev.detalle.length) return;
 
-  const aplicables = ev.detalle.filter((x) => x.estatus !== "NO_EN_CATALOGO");
+  // ÚNICAMENTE artículos con diferencia real (FALTANTE o SOBRANTE). Los CUADRADOS quedan intactos.
+  const conDiferencia = ev.detalle.filter(
+    (x) => (x.estatus === "FALTANTE" || x.estatus === "SOBRANTE") && Math.abs(Number(x.diferencia || 0)) >= 0.001
+  );
   const nomSuc = sucursalName(sid);
-  if (
-    !window.confirm(
-      `¿Aprobar el conteo de "${nomSuc}" y aplicar los ajustes al inventario?\n\n` +
-      `• Productos contados: ${ev.detalle.length}\n` +
-      `• Faltantes: ${ev.faltantes} | Sobrantes: ${ev.sobrantes} | Cuadrados: ${ev.cuadrados}\n` +
-      `• Impacto a costo: ${ev.difCostoTot >= 0 ? "+" : ""}${money(ev.difCostoTot)}\n\n` +
-      `Se actualizará el stock en Supabase (bajará a las cajas), se guardará en el historial y la tabla quedará vacía para el siguiente conteo.`
-    )
-  ) {
-    return;
-  }
 
-  const btn = $("btn-cv-aprobar");
-  btn.disabled = true;
-  btn.textContent = "⏳ Aplicando ajustes...";
+  const msgConfirm = actualizarInventario
+    ? `¿APROBAR Y ACTUALIZAR el conteo de "${nomSuc}"?\n\n` +
+      `• Productos con diferencia a actualizar: ${conDiferencia.length} (Faltantes: ${ev.faltantes} · Sobrantes: ${ev.sobrantes})\n` +
+      `• Productos cuadrados (quedan INTACTOS, sin tocar BD): ${ev.cuadrados}\n` +
+      `• Impacto a costo: ${ev.difCostoTot >= 0 ? "+" : ""}${money(ev.difCostoTot)}\n\n` +
+      `Solo se actualizará el stock de los ${conDiferencia.length} artículo(s) con diferencia, se guardará el registro de auditoría y la tabla quedará vacía.`
+    : `¿APROBAR SIN ACTUALIZAR el conteo de "${nomSuc}"?\n\n` +
+      `• Productos contados: ${ev.detalle.length} (Faltantes: ${ev.faltantes} · Sobrantes: ${ev.sobrantes} · Cuadrados: ${ev.cuadrados})\n` +
+      `• Impacto a costo: ${ev.difCostoTot >= 0 ? "+" : ""}${money(ev.difCostoTot)}\n\n` +
+      `NO se modificará ningún stock en el inventario; únicamente se guardará el registro de la auditoría en el historial y la tabla quedará vacía.`;
+
+  if (!window.confirm(msgConfirm)) return;
+
+  const btnAct = $("btn-cv-aprobar");
+  const btnSin = $("btn-cv-aprobar-sin");
+  btnAct.disabled = true;
+  btnSin.disabled = true;
+  const targetBtn = actualizarInventario ? btnAct : btnSin;
+  const prevTxt = targetBtn.textContent;
+  targetBtn.textContent = actualizarInventario ? "⏳ Actualizando diferencias..." : "⏳ Guardando auditoría...";
 
   try {
     const ahora = nowISOFull();
-    for (const it of aplicables) {
-      await window.sivenClient.update(
-        "inventario_sucursales",
-        `sucursal_id=eq.${sid}&codigo_barras=eq.${encodeURIComponent(it.codigo)}`,
-        {
-          existencia: Number(it.contado || 0),
-          actualizado_por_admin: true,
-          ultima_actualizacion: ahora
-        }
-      );
+    let actualizados = 0;
+
+    if (actualizarInventario) {
+      for (const it of conDiferencia) {
+        await window.sivenClient.update(
+          "inventario_sucursales",
+          `sucursal_id=eq.${sid}&codigo_barras=eq.${encodeURIComponent(it.codigo)}`,
+          {
+            existencia: Number(it.contado || 0),
+            actualizado_por_admin: true,
+            ultima_actualizacion: ahora
+          }
+        );
+        actualizados += 1;
+      }
     }
 
-    // Archivar el conteo cerrado en el historial (`giros_datos_nube`)
+    // Archivar registro compacto de auditoría en el historial (`giros_datos_nube`)
     const zonas = Array.from(new Set(ev.detalle.map((x) => x.zona).filter(Boolean))).join(", ");
     const emps = Array.from(new Set(ev.detalle.map((x) => x.usuario).filter(Boolean))).join(", ");
     const notas = Array.from(new Set(ev.detalle.map((x) => x.notas).filter(Boolean))).join(" | ");
     const folio = `CNT-VIVO-${Date.now().toString().slice(-6)}`;
+
+    const detalleCompacto = ev.detalle.map((x) => ({
+      codigo: x.codigo,
+      nombre: x.nombre,
+      localizacion: x.localizacion || "",
+      contado: x.contado,
+      teorico: x.teorico,
+      diferencia: x.diferencia,
+      dif_costo: x.dif_costo,
+      estatus: x.estatus
+    }));
 
     const historialPayload = {
       folio,
@@ -866,10 +892,12 @@ async function aprobarConteoVivo() {
       alcance: zonas || "Conteo Móvil",
       usuario: emps || "EMPLEADO",
       origen: "CONTEO_VIVO_SUCURSAL",
-      estado: "APLICADO",
+      estado: actualizarInventario ? "APLICADO" : "APROBADO_SIN_ACTUALIZAR",
       aprobado_por: window.sivenClient.userEmail || "ADMIN",
       fecha_aprobacion: ahora,
       notas,
+      actualizados,
+      intactos: actualizarInventario ? ev.cuadrados : ev.detalle.length,
       faltantes: ev.faltantes,
       sobrantes: ev.sobrantes,
       cuadrados: ev.cuadrados,
@@ -877,7 +905,7 @@ async function aprobarConteoVivo() {
       dif_venta_total: ev.difVentaTot,
       total_skus: ev.detalle.length,
       total_piezas: ev.piezasTot,
-      detalle: ev.detalle
+      detalle: detalleCompacto
     };
 
     await window.sivenClient.insert("giros_datos_nube", {
@@ -893,13 +921,18 @@ async function aprobarConteoVivo() {
     // Vaciar tabla activa de esa sucursal para dejarla limpia para el siguiente conteo
     await window.sivenClient.delete("conteo_activo_sucursales", `sucursal_id=eq.${sid}`);
 
-    toast(`✅ Conteo ${folio} aprobado y tabla de ${nomSuc} reiniciada.`);
+    toast(
+      actualizarInventario
+        ? `✅ Conteo ${folio} aprobado: ${actualizados} producto(s) con diferencia actualizados (${ev.cuadrados} intactos).`
+        : `📝 Auditoría ${folio} guardada sin modificar el inventario.`
+    );
     await refreshAllData();
   } catch (err) {
     toast(`⚠ Error al aprobar: ${err.message}`);
   } finally {
-    btn.disabled = false;
-    btn.textContent = "✔ Aprobar y Aplicar al Inventario";
+    targetBtn.textContent = prevTxt;
+    btnAct.disabled = false;
+    btnSin.disabled = false;
   }
 }
 
@@ -967,8 +1000,8 @@ function renderConteosAdmin() {
     .map((r) => {
       const d = safeJsonParse(r.datos_json, {});
       const est = d.estado || "APLICADO";
-      const badgeCls = est === "APLICADO" ? "badge-ok" : "badge-warn";
-      const estLabel = est === "APLICADO" ? "APLICADO" : "PENDIENTE";
+      const badgeCls = est === "APLICADO" ? "badge-ok" : (est === "APROBADO_SIN_ACTUALIZAR" ? "badge-navy" : "badge-warn");
+      const estLabel = est === "APLICADO" ? "ACTUALIZADO" : (est === "APROBADO_SIN_ACTUALIZAR" ? "SIN ACTUALIZAR" : "PENDIENTE");
       const difC = Number(d.dif_costo_total || 0);
       return `<tr>
         <td>${esc(sucursalName(r.sucursal_id))}</td>
@@ -1024,45 +1057,60 @@ function openConteoDetailModal(rowId) {
     : `<tr><td colspan="6" class="empty-state">Este registro solo contiene resumen (sin partidas detalladas).</td></tr>`;
 
   const btnAp = $("btn-cd-aprobar");
-  const puedeAplicar = est !== "APLICADO" && det.length > 0;
+  const btnApSin = $("btn-cd-aprobar-sin");
+  const yaCerrado = est === "APLICADO" || est === "APROBADO_SIN_ACTUALIZAR";
+  const puedeAplicar = !yaCerrado && det.length > 0;
   btnAp.classList.toggle("hidden", !puedeAplicar);
+  if (btnApSin) btnApSin.classList.toggle("hidden", !puedeAplicar);
   $("modal-conteo-det").classList.remove("hidden");
 }
 
-async function aprobarYAplicarConteo() {
+async function aprobarYAplicarConteo(actualizarInventario = true) {
   if (!state.activeConteo) return;
   const { row, datos } = state.activeConteo;
   const det = Array.isArray(datos.detalle) ? datos.detalle : [];
-  const aplicables = det.filter((x) => x.estatus !== "NO_EN_CATALOGO");
-  if (!aplicables.length) return;
+  const conDiferencia = det.filter(
+    (x) => (x.estatus === "FALTANTE" || x.estatus === "SOBRANTE") && Math.abs(Number(x.diferencia || 0)) >= 0.001
+  );
+  const cuadrados = det.length - conDiferencia.length;
 
-  if (
-    !window.confirm(
-      `¿Aprobar el conteo ${datos.folio} y actualizar el stock real de ${aplicables.length} producto(s) en ${sucursalName(row.sucursal_id)}?\n\nLas PCs de caja de esa sucursal descargarán el nuevo stock automáticamente.`
-    )
-  ) {
-    return;
-  }
+  const msgConfirm = actualizarInventario
+    ? `¿APROBAR Y ACTUALIZAR el conteo ${datos.folio} en ${sucursalName(row.sucursal_id)}?\n\n` +
+      `• Se actualizarán SOLO ${conDiferencia.length} producto(s) con diferencia.\n` +
+      `• ${cuadrados} producto(s) sin diferencia quedarán intactos.`
+    : `¿APROBAR SIN ACTUALIZAR el conteo ${datos.folio}?\n\n` +
+      `No se modificará ningún stock; quedará archivado como registro de auditoría.`;
 
-  const btn = $("btn-cd-aprobar");
-  btn.disabled = true;
-  btn.textContent = "⏳ Aplicando ajustes...";
+  if (!window.confirm(msgConfirm)) return;
+
+  const btnAct = $("btn-cd-aprobar");
+  const btnSin = $("btn-cd-aprobar-sin");
+  btnAct.disabled = true;
+  if (btnSin) btnSin.disabled = true;
+  const targetBtn = actualizarInventario ? btnAct : btnSin;
+  const prevTxt = targetBtn ? targetBtn.textContent : "";
+  if (targetBtn) targetBtn.textContent = actualizarInventario ? "⏳ Actualizando..." : "⏳ Guardando...";
 
   try {
     const ahora = nowISOFull();
-    for (const it of aplicables) {
-      await window.sivenClient.update(
-        "inventario_sucursales",
-        `sucursal_id=eq.${row.sucursal_id}&codigo_barras=eq.${encodeURIComponent(it.codigo)}`,
-        {
-          existencia: Number(it.contado || 0),
-          actualizado_por_admin: true,
-          ultima_actualizacion: ahora
-        }
-      );
+    let actualizados = 0;
+    if (actualizarInventario) {
+      for (const it of conDiferencia) {
+        await window.sivenClient.update(
+          "inventario_sucursales",
+          `sucursal_id=eq.${row.sucursal_id}&codigo_barras=eq.${encodeURIComponent(it.codigo)}`,
+          {
+            existencia: Number(it.contado || 0),
+            actualizado_por_admin: true,
+            ultima_actualizacion: ahora
+          }
+        );
+        actualizados += 1;
+      }
     }
 
-    datos.estado = "APLICADO";
+    datos.estado = actualizarInventario ? "APLICADO" : "APROBADO_SIN_ACTUALIZAR";
+    datos.actualizados = actualizados;
     datos.aprobado_por = window.sivenClient.userEmail || "ADMIN";
     datos.fecha_aprobacion = ahora;
 
@@ -1072,13 +1120,18 @@ async function aprobarYAplicarConteo() {
     });
 
     $("modal-conteo-det").classList.add("hidden");
-    toast(`✅ Stock ajustado en ${aplicables.length} producto(s).`);
+    toast(
+      actualizarInventario
+        ? `✅ Stock ajustado solo en ${actualizados} producto(s) con diferencia.`
+        : `📝 Auditoría ${datos.folio} aprobada sin modificar el inventario.`
+    );
     refreshAllData();
   } catch (err) {
-    toast(`⚠ Error al aplicar ajustes: ${err.message}`);
+    toast(`⚠ Error al aprobar: ${err.message}`);
   } finally {
-    btn.disabled = false;
-    btn.textContent = "✔ Aprobar y Aplicar Ajustes al Stock";
+    if (targetBtn) targetBtn.textContent = prevTxt;
+    btnAct.disabled = false;
+    if (btnSin) btnSin.disabled = false;
   }
 }
 
@@ -1742,11 +1795,13 @@ function bindEvents() {
   };
   $("btn-logout").addEventListener("click", handleLogout);
   $("btn-emp-logout").addEventListener("click", handleLogout);
-  $("btn-cd-aprobar").addEventListener("click", aprobarYAplicarConteo);
+  $("btn-cd-aprobar").addEventListener("click", () => aprobarYAplicarConteo(true));
+  $("btn-cd-aprobar-sin").addEventListener("click", () => aprobarYAplicarConteo(false));
   $("btn-cd-csv").addEventListener("click", exportConteoDetailCsv);
   $("sel-conteo-sucursal").addEventListener("change", () => fetchActiveCountOnly(false));
   $("btn-ref-conteo-vivo").addEventListener("click", () => fetchActiveCountOnly(true));
-  $("btn-cv-aprobar").addEventListener("click", aprobarConteoVivo);
+  $("btn-cv-aprobar").addEventListener("click", () => aprobarConteoVivo(true));
+  $("btn-cv-aprobar-sin").addEventListener("click", () => aprobarConteoVivo(false));
   $("btn-cv-vaciar").addEventListener("click", vaciarConteoVivo);
   $("btn-cv-csv").addEventListener("click", exportConteoVivoCsv);
   $("chk-live-conteo").addEventListener("change", (e) => {

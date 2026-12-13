@@ -414,8 +414,9 @@
       <section id="tab-inventario" class="tab-panel hidden">
         <div class="section-card">
           <div class="section-header">
-            <h2 class="section-title">📦 Inventario y Edición Remota de Precios</h2>
+            <h2 class="section-title">📦 Inventario y Gestión Remota de Productos</h2>
             <div style="display:flex;gap:6px;flex-wrap:wrap;">
+              <button type="button" id="btn-new-prod" class="btn btn-accent btn-sm">➕ Nuevo</button>
               <button type="button" id="btn-open-scanner" class="btn btn-cyan btn-sm">📷 Escanear</button>
               <button type="button" id="btn-open-mass-price" class="btn btn-primary btn-sm">⚡ Precio Masivo</button>
             </div>
@@ -503,6 +504,7 @@
                   <th class="num">Impacto $</th>
                   <th>Empleado</th>
                   <th>Guardado</th>
+                  <th>Acción</th>
                 </tr>
               </thead>
               <tbody id="tbody-conteo-vivo"></tbody>
@@ -813,6 +815,7 @@
               <th class="num">Dif.</th>
               <th class="num">Impacto $</th>
               <th>Estatus</th>
+              <th>Acción</th>
             </tr>
           </thead>
           <tbody id="tbody-cd-det"></tbody>
@@ -828,42 +831,77 @@
 
   <!-- Modal Editar Producto -->
   <div id="modal-edit-prod" class="modal-backdrop hidden">
-    <div class="modal-box">
+    <div class="modal-box" style="max-width:540px;">
       <div class="modal-header">
-        <h3>✏ Editar Producto en Nube</h3>
+        <h3 id="ep-modal-title">✏ Editar Producto en Nube</h3>
         <button type="button" class="modal-close" data-close="modal-edit-prod">✕</button>
       </div>
       <form id="form-edit-prod">
+        <input type="hidden" id="ep-mode" value="edit" />
         <input type="hidden" id="ep-id" />
+        <input type="hidden" id="ep-orig-codigo" />
+        <input type="hidden" id="ep-orig-sucursal" />
         <div class="field">
-          <label>Producto</label>
-          <input id="ep-nombre" type="text" required />
+          <label for="ep-sucursal">Sucursal *</label>
+          <select id="ep-sucursal" required></select>
         </div>
         <div class="grid-2">
           <div class="field">
-            <label>Precio Compra ($)</label>
+            <label for="ep-codigo">Código de Barras *</label>
+            <div class="input-with-btn">
+              <input id="ep-codigo" type="text" placeholder="Escanea o escribe código" required />
+              <button type="button" id="btn-ep-scan" class="btn btn-cyan btn-sm" title="Escanear código con cámara">📷</button>
+            </div>
+          </div>
+          <div class="field">
+            <label for="ep-alt">Clave Alterna</label>
+            <input id="ep-alt" type="text" placeholder="Opcional" />
+          </div>
+        </div>
+        <div class="field">
+          <label for="ep-nombre">Descripción del Producto *</label>
+          <input id="ep-nombre" type="text" placeholder="Ej. Adhesivo 20 kg" required />
+        </div>
+        <div class="grid-2">
+          <div class="field">
+            <label for="ep-cat">Categoría</label>
+            <input id="ep-cat" type="text" placeholder="SIN DEFINIR" />
+          </div>
+          <div class="field">
+            <label for="ep-depto">Departamento</label>
+            <input id="ep-depto" type="text" placeholder="SIN DEFINIR" />
+          </div>
+        </div>
+        <div class="grid-2">
+          <div class="field">
+            <label for="ep-compra">Precio Compra ($)</label>
             <input id="ep-compra" type="number" step="0.01" min="0" required />
           </div>
           <div class="field">
-            <label>Precio Venta ($)</label>
+            <label for="ep-venta">Precio Venta ($)</label>
             <input id="ep-venta" type="number" step="0.01" min="0" required />
           </div>
         </div>
         <div class="grid-2">
           <div class="field">
-            <label>Existencia Actual</label>
+            <label for="ep-stock">Existencia Actual</label>
             <input id="ep-stock" type="number" step="0.001" required />
           </div>
           <div class="field">
-            <label>Stock Mínimo</label>
+            <label for="ep-min">Stock Mínimo</label>
             <input id="ep-min" type="number" step="0.01" min="0" required />
           </div>
         </div>
         <div class="field">
-          <label>Estante / Pasillo / Ubicación</label>
+          <label for="ep-ubic">Estante / Pasillo / Ubicación</label>
           <input id="ep-ubic" type="text" placeholder="Ej. Pasillo 2 · Estante A" />
         </div>
-        <button type="submit" class="btn btn-accent btn-block">💾 Guardar Cambios en Supabase</button>
+        <div class="check-row">
+          <label><input id="ep-granel" type="checkbox" /> ⚖ A granel</label>
+          <label><input id="ep-servicio" type="checkbox" /> 🛠 Servicio</label>
+          <label><input id="ep-receta" type="checkbox" /> 💊 Requiere receta</label>
+        </div>
+        <button type="submit" id="ep-submit-btn" class="btn btn-accent btn-block">💾 Guardar Cambios en Supabase</button>
       </form>
     </div>
   </div>

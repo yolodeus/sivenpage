@@ -58,6 +58,7 @@ const state = {
   deferredInstallPrompt: null,
   scannerStream: null,
   scannerLoopId: null,
+  scannerTarget: "inv_search",
   activeWaChat: null
 };
 
@@ -698,13 +699,25 @@ function renderInventario() {
         <td class="num"><span class="badge ${badgeCls}">${it.es_servicio ? "SRV" : ex}</span></td>
         <td class="num">${money(it.precio_compra)}</td>
         <td class="num"><b>${money(it.precio_venta)}</b></td>
-        <td><button type="button" class="btn btn-soft btn-sm" data-edit-prod="${it.id}">✏ Editar</button></td>
+        <td>
+          <div class="inv-actions">
+            <button type="button" class="btn btn-soft btn-xs" title="Editar producto" data-edit-prod="${it.id}">✏ Editar</button>
+            <button type="button" class="btn btn-cyan btn-xs" title="Duplicar producto" data-dup-prod="${it.id}">📋 Duplicar</button>
+            <button type="button" class="btn btn-danger btn-xs" title="Eliminar producto" data-del-prod="${it.id}">🗑</button>
+          </div>
+        </td>
       </tr>`;
     })
     .join("");
 
   tbody.querySelectorAll("button[data-edit-prod]").forEach((btn) => {
     btn.addEventListener("click", () => openEditProductModal(Number(btn.dataset.editProd)));
+  });
+  tbody.querySelectorAll("button[data-dup-prod]").forEach((btn) => {
+    btn.addEventListener("click", () => openDuplicateProductModal(Number(btn.dataset.dupProd)));
+  });
+  tbody.querySelectorAll("button[data-del-prod]").forEach((btn) => {
+    btn.addEventListener("click", () => deleteProductById(Number(btn.dataset.delProd)));
   });
 }
 
@@ -844,28 +857,50 @@ function renderConteoVivoAdmin() {
   if (!hasRows) {
     const sid = getActiveCountBranchId();
     const nomSuc = sid ? sucursalName(sid) : "esta sucursal";
-    tbody.innerHTML = `<tr><td colspan="9" class="empty-state">⚪ La tabla de conteo de <b>${esc(nomSuc)}</b> está vacía.<br>En cuanto tus empleados escaneen productos y pulsen <b>Guardar Conteo</b> en su celular, aparecerán aquí comparados contra el sistema.</td></tr>`;
+    tbody.innerHTML = `<tr><td colspan="10" class="empty-state">⚪ La tabla de conteo de <b>${esc(nomSuc)}</b> está vacía.<br>En cuanto tus empleados escaneen productos y pulsen <b>Guardar Conteo</b> en su celular, aparecerán aquí comparados contra el sistema.</td></tr>`;
     return;
   }
 
+  const sid = getActiveCountBranchId();
   tbody.innerHTML = ev.detalle
-    .map((it) => {
-      const difCls = it.estatus === "FALTANTE" ? "dif-neg" : it.estatus === "SOBRANTE" ? "dif-pos" : "dif-ok";
+    .map((it, idx) => {
+      const esNuevo = it.estatus === "NO_EN_CATALOGO";
+      const difCls = it.estatus === "FALTANTE" ? "dif-neg" : it.estatus === "SOBRANTE" ? "dif-pos" : esNuevo ? "dif-pos" : "dif-ok";
       const zonaTxt = [it.zona, it.localizacion].filter(Boolean).join(" · ") || "—";
       const horaTxt = String(it.actualizado || "").slice(11, 19) || it.actualizado;
+      const accionHtml = esNuevo
+        ? `<button type="button" class="btn btn-accent btn-xs" data-add-cv-idx="${idx}">➕ Agregar</button>`
+        : `<span style="color:#64748b;font-size:11.5px;">✔ Registrado</span>`;
       return `<tr>
         <td><code>${esc(it.codigo)}</code></td>
-        <td><b>${esc(it.nombre)}</b>${it.estatus === "NO_EN_CATALOGO" ? ` <span class="badge badge-warn">Nuevo</span>` : ""}</td>
+        <td><b>${esc(it.nombre)}</b>${esNuevo ? ` <span class="badge badge-warn">⚠ No registrado</span>` : ""}</td>
         <td>${esc(zonaTxt)}</td>
         <td class="num"><b>${it.contado}</b></td>
-        <td class="num">${it.teorico}</td>
+        <td class="num">${esNuevo ? "—" : it.teorico}</td>
         <td class="num ${difCls}">${it.diferencia > 0 ? "+" : ""}${it.diferencia}</td>
         <td class="num ${difCls}">${it.dif_costo >= 0 ? "+" : ""}${money(it.dif_costo)}</td>
         <td>${esc(it.usuario)}</td>
         <td>${esc(horaTxt)}</td>
+        <td>${accionHtml}</td>
       </tr>`;
     })
     .join("");
+
+  tbody.querySelectorAll("button[data-add-cv-idx]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const it = ev.detalle[Number(btn.dataset.addCvIdx)];
+      if (!it) return;
+      const nombreSugerido = it.nombre && it.nombre !== it.codigo && !/^no registrado/i.test(it.nombre) ? it.nombre : "";
+      openNewProductModal({
+        sucursal_id: sid,
+        codigo_barras: it.codigo,
+        nombre: nombreSugerido,
+        existencia: Number(it.contado || 0),
+        localizacion: it.localizacion || (it.zona && it.zona !== "Conteo General" ? it.zona : ""),
+        fromConteo: true
+      });
+    });
+  });
 }
 
 async function aprobarConteoVivo(actualizarInventario = true) {
@@ -1087,25 +1122,54 @@ function openConteoDetailModal(rowId) {
     (d.notas ? `<br><b>Notas del empleado:</b> ${esc(d.notas)}` : "");
 
   const det = Array.isArray(d.detalle) ? d.detalle : [];
-  $("tbody-cd-det").innerHTML = det.length
+  const tbodyCd = $("tbody-cd-det");
+  const invSetSuc = new Set(
+    (state.inventario || [])
+      .filter((x) => Number(x.sucursal_id) === Number(row.sucursal_id))
+      .map((x) => String(x.codigo_barras || "").trim().toLowerCase())
+  );
+  tbodyCd.innerHTML = det.length
     ? det
-        .map((it) => {
+        .map((it, idx) => {
+          const esNoReg = it.estatus === "NO_EN_CATALOGO";
+          const yaEnInv = invSetSuc.has(String(it.codigo || "").trim().toLowerCase());
           const cls =
             it.estatus === "FALTANTE" ? "badge-danger" :
             it.estatus === "SOBRANTE" ? "badge-navy" :
-            it.estatus === "NO_EN_CATALOGO" ? "badge-warn" : "badge-ok";
+            esNoReg ? "badge-warn" : "badge-ok";
           const difVal = Number(it.diferencia || 0);
+          const accHtml = esNoReg && !yaEnInv
+            ? `<button type="button" class="btn btn-accent btn-xs" data-add-cd-idx="${idx}">➕ Agregar</button>`
+            : `<span style="color:#64748b;font-size:11px;">${esNoReg && yaEnInv ? "✔ Ya agregado" : "—"}</span>`;
           return `<tr>
             <td><b>${esc(it.nombre || it.codigo)}</b><div style="font-size:11px;color:#64748b;"><code>${esc(it.codigo)}</code>${it.localizacion ? ` · ${esc(it.localizacion)}` : ""}</div></td>
             <td class="num"><b>${Number(it.contado || 0)}</b></td>
             <td class="num">${Number(it.teorico || 0)}</td>
             <td class="num"><b>${difVal > 0 ? "+" : ""}${difVal}</b></td>
             <td class="num">${money(it.dif_costo || 0)}</td>
-            <td><span class="badge ${cls}">${esc(it.estatus || "")}</span></td>
+            <td><span class="badge ${cls}">${esc(esNoReg ? "NO REGISTRADO" : (it.estatus || ""))}</span></td>
+            <td>${accHtml}</td>
           </tr>`;
         })
         .join("")
-    : `<tr><td colspan="6" class="empty-state">Este registro solo contiene resumen (sin partidas detalladas).</td></tr>`;
+    : `<tr><td colspan="7" class="empty-state">Este registro solo contiene resumen (sin partidas detalladas).</td></tr>`;
+
+  tbodyCd.querySelectorAll("button[data-add-cd-idx]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const it = det[Number(btn.dataset.addCdIdx)];
+      if (!it) return;
+      $("modal-conteo-det").classList.add("hidden");
+      const nombreSugerido = it.nombre && it.nombre !== it.codigo && !/^no registrado/i.test(it.nombre) ? it.nombre : "";
+      openNewProductModal({
+        sucursal_id: Number(row.sucursal_id),
+        codigo_barras: it.codigo,
+        nombre: nombreSugerido,
+        existencia: Number(it.contado || 0),
+        localizacion: it.localizacion || "",
+        fromConteo: true
+      });
+    });
+  });
 
   const btnAp = $("btn-cd-aprobar");
   const btnApSin = $("btn-cd-aprobar-sin");
@@ -1444,39 +1508,265 @@ function renderWhatsApp() {
 }
 
 // ==================== ACCIONES REMOTAS (ESCRITURA EN SUPABASE) ====================
+function populateProductSucursalSelect(selectedSid = 0) {
+  const sel = $("ep-sucursal");
+  if (!sel) return;
+  const sucs = state.sucursales || [];
+  sel.innerHTML = sucs
+    .map((s) => `<option value="${s.id}">${esc(s.nombre)} [${esc(s.tipo_pagina || "Base")}]</option>`)
+    .join("");
+  const target = Number(selectedSid || state.selectedSucursalId || (sucs[0] && sucs[0].id) || 0);
+  if (target > 0) sel.value = String(target);
+}
+
+function openNewProductModal(prefill = null) {
+  if (!state.sucursales || !state.sucursales.length) {
+    toast("⚠ Primero debes tener al menos una sucursal registrada.");
+    return;
+  }
+  const pf = prefill && typeof prefill === "object" ? prefill : {};
+  const fromConteo = Boolean(pf.fromConteo);
+  $("ep-mode").value = fromConteo ? "from_conteo" : "create";
+  $("ep-id").value = "";
+  $("ep-orig-codigo").value = "";
+  $("ep-orig-sucursal").value = "";
+  $("ep-modal-title").textContent = fromConteo ? "➕ Registrar Producto del Conteo" : "➕ Nuevo Producto en Nube";
+  $("ep-submit-btn").textContent = "💾 Agregar Producto en Supabase";
+
+  populateProductSucursalSelect(pf.sucursal_id || state.selectedSucursalId);
+  $("ep-sucursal").disabled = fromConteo;
+
+  $("ep-codigo").value = pf.codigo_barras || "";
+  $("ep-alt").value = pf.clave_alterna || "";
+  $("ep-nombre").value = pf.nombre || "";
+  $("ep-cat").value = pf.categoria || "SIN DEFINIR";
+  $("ep-depto").value = pf.departamento || "SIN DEFINIR";
+  $("ep-compra").value = pf.precio_compra !== undefined ? Number(pf.precio_compra) : 0;
+  $("ep-venta").value = pf.precio_venta !== undefined ? Number(pf.precio_venta) : 0;
+  $("ep-stock").value = pf.existencia !== undefined ? Number(pf.existencia) : 0;
+  $("ep-min").value = pf.stock_minimo !== undefined ? Number(pf.stock_minimo) : 5;
+  $("ep-ubic").value = pf.localizacion || "";
+  $("ep-granel").checked = Boolean(pf.es_granel);
+  $("ep-servicio").checked = Boolean(pf.es_servicio);
+  $("ep-receta").checked = Boolean(pf.requiere_receta);
+
+  $("modal-edit-prod").classList.remove("hidden");
+  setTimeout(() => {
+    if (!$("ep-codigo").value.trim()) $("ep-codigo").focus();
+    else if (!$("ep-nombre").value.trim()) $("ep-nombre").focus();
+    else $("ep-venta").focus();
+  }, 40);
+}
+
 function openEditProductModal(id) {
   const it = state.inventario.find((x) => Number(x.id) === id);
   if (!it) return;
+  $("ep-mode").value = "edit";
   $("ep-id").value = String(it.id);
+  $("ep-orig-codigo").value = String(it.codigo_barras || "").trim();
+  $("ep-orig-sucursal").value = String(it.sucursal_id || "");
+  $("ep-modal-title").textContent = "✏ Editar Producto en Nube";
+  $("ep-submit-btn").textContent = "💾 Guardar Cambios en Supabase";
+
+  populateProductSucursalSelect(it.sucursal_id);
+  $("ep-sucursal").disabled = true;
+
+  $("ep-codigo").value = it.codigo_barras || "";
+  $("ep-alt").value = it.clave_alterna || "";
   $("ep-nombre").value = it.nombre || "";
+  $("ep-cat").value = it.categoria || "SIN DEFINIR";
+  $("ep-depto").value = it.departamento || "SIN DEFINIR";
   $("ep-compra").value = Number(it.precio_compra || 0);
   $("ep-venta").value = Number(it.precio_venta || 0);
   $("ep-stock").value = Number(it.existencia || 0);
   $("ep-min").value = Number(it.stock_minimo || 5);
   $("ep-ubic").value = it.localizacion || "";
+  $("ep-granel").checked = Boolean(it.es_granel);
+  $("ep-servicio").checked = Boolean(it.es_servicio);
+  $("ep-receta").checked = Boolean(it.requiere_receta);
+
   $("modal-edit-prod").classList.remove("hidden");
+}
+
+function openDuplicateProductModal(id) {
+  const it = state.inventario.find((x) => Number(x.id) === id);
+  if (!it) return;
+  $("ep-mode").value = "duplicate";
+  $("ep-id").value = "";
+  $("ep-orig-codigo").value = "";
+  $("ep-orig-sucursal").value = "";
+  $("ep-modal-title").textContent = "📋 Duplicar Producto en Nube";
+  $("ep-submit-btn").textContent = "📋 Crear Copia en Supabase";
+
+  populateProductSucursalSelect(it.sucursal_id);
+  $("ep-sucursal").disabled = false;
+
+  // Código vacío para que el dueño capture o escanee el código nuevo (o elija otra sucursal)
+  $("ep-codigo").value = "";
+  $("ep-alt").value = it.clave_alterna || "";
+  $("ep-nombre").value = it.nombre || "";
+  $("ep-cat").value = it.categoria || "SIN DEFINIR";
+  $("ep-depto").value = it.departamento || "SIN DEFINIR";
+  $("ep-compra").value = Number(it.precio_compra || 0);
+  $("ep-venta").value = Number(it.precio_venta || 0);
+  $("ep-stock").value = Number(it.existencia || 0);
+  $("ep-min").value = Number(it.stock_minimo || 5);
+  $("ep-ubic").value = it.localizacion || "";
+  $("ep-granel").checked = Boolean(it.es_granel);
+  $("ep-servicio").checked = Boolean(it.es_servicio);
+  $("ep-receta").checked = Boolean(it.requiere_receta);
+
+  $("modal-edit-prod").classList.remove("hidden");
+  setTimeout(() => $("ep-codigo").focus(), 40);
+}
+
+async function deleteProductById(id) {
+  const it = state.inventario.find((x) => Number(x.id) === id);
+  if (!it) return;
+  const ok = window.confirm(
+    `¿Eliminar el producto "${it.nombre}" (Código: ${it.codigo_barras}) de ${sucursalName(it.sucursal_id)}?
+
+` +
+    `Se dará de baja en Supabase y se eliminará automáticamente de las cajas de esa sucursal en su próxima sincronización.`
+  );
+  if (!ok) return;
+  try {
+    await window.sivenClient.update("inventario_sucursales", `id=eq.${id}`, {
+      eliminado: true,
+      actualizado_por_admin: true,
+      ultima_actualizacion: nowISOFull()
+    });
+    toast(`🗑 Producto "${it.nombre}" eliminado en Supabase (bajará a caja automáticamente).`);
+    await refreshAllData();
+    if (state.activeTab === "conteos") fetchActiveCountOnly(false);
+  } catch (err) {
+    toast(`⚠ Error al eliminar: ${err.message}`);
+  }
 }
 
 async function saveEditProduct(e) {
   e.preventDefault();
-  const id = Number($("ep-id").value);
-  const payload = {
-    nombre: $("ep-nombre").value.trim(),
+  const mode = $("ep-mode").value || "edit";
+  const id = Number($("ep-id").value || 0);
+  const origCodigo = ($("ep-orig-codigo").value || "").trim();
+  const sid = Number($("ep-sucursal").value || 0);
+  const codigo = $("ep-codigo").value.trim();
+  const nombre = $("ep-nombre").value.trim();
+
+  if (!sid || !codigo || !nombre) {
+    toast("⚠ Completa Sucursal, Código de Barras y Descripción.");
+    return;
+  }
+
+  const payloadBase = {
+    clave_alterna: $("ep-alt").value.trim(),
+    nombre,
+    categoria: $("ep-cat").value.trim() || "SIN DEFINIR",
+    departamento: $("ep-depto").value.trim() || "SIN DEFINIR",
     precio_compra: Number($("ep-compra").value || 0),
     precio_venta: Number($("ep-venta").value || 0),
     existencia: Number($("ep-stock").value || 0),
     stock_minimo: Number($("ep-min").value || 0),
     localizacion: $("ep-ubic").value.trim(),
+    es_granel: $("ep-granel").checked,
+    es_servicio: $("ep-servicio").checked,
+    requiere_receta: $("ep-receta").checked,
     actualizado_por_admin: true,
+    eliminado: false,
     ultima_actualizacion: nowISOFull()
   };
+
+  const btnSub = $("ep-submit-btn");
+  const prevTxt = btnSub.textContent;
+  btnSub.disabled = true;
+  btnSub.textContent = "Guardando...";
+
   try {
-    await window.sivenClient.update("inventario_sucursales", `id=eq.${id}`, payload);
-    $("modal-edit-prod").classList.add("hidden");
-    toast("✅ Producto actualizado en la nube (bajará a caja automáticamente).");
-    refreshAllData();
+    const esAltaONuevoCodigo = mode !== "edit" || codigo !== origCodigo;
+
+    if (esAltaONuevoCodigo) {
+      // Consultar si ese código ya existe (activo o eliminado) en la sucursal destino
+      const existentes = await window.sivenClient.select(
+        "inventario_sucursales",
+        `select=id,codigo_barras,nombre,precio_venta,existencia,eliminado&sucursal_id=eq.${sid}&codigo_barras=eq.${encodeURIComponent(codigo)}&limit=1`
+      );
+      const match = Array.isArray(existentes) && existentes.length ? existentes[0] : null;
+
+      if (match && Number(match.id) !== id) {
+        if (!match.eliminado) {
+          toast(`⚠ Ya existe un producto activo con el código "${codigo}" en ${sucursalName(sid)} ("${match.nombre}").`);
+          return;
+        }
+        // El código existió antes y fue eliminado: PREGUNTAR al Admin antes de reactivarlo
+        const confirmarReactivar = window.confirm(
+          `⚠ El código "${codigo}" ya existió anteriormente en ${sucursalName(sid)} y fue eliminado:
+
+` +
+          `• Producto anterior: ${match.nombre || "(sin nombre)"}
+` +
+          `• Precio venta anterior: ${money(match.precio_venta)}
+
+` +
+          `¿Deseas REACTIVAR este código con los nuevos datos que capturaste?`
+        );
+        if (!confirmarReactivar) {
+          toast("Reactivación cancelada. Puedes escribir otro código o cerrar.");
+          return;
+        }
+
+        // Si veníamos renombrando un producto existente, marcar el código anterior como eliminado
+        if (mode === "edit" && id > 0) {
+          await window.sivenClient.update("inventario_sucursales", `id=eq.${id}`, {
+            eliminado: true,
+            actualizado_por_admin: true,
+            ultima_actualizacion: nowISOFull()
+          });
+        }
+        await window.sivenClient.update("inventario_sucursales", `id=eq.${match.id}`, payloadBase);
+        $("modal-edit-prod").classList.add("hidden");
+        toast(`✅ Código "${codigo}" reactivado y actualizado en Supabase (bajará a caja automáticamente).`);
+      } else if (mode === "edit" && id > 0) {
+        // Cambio de código a uno completamente nuevo: dar de baja código viejo e insertar el nuevo para sync limpia en cajas
+        await window.sivenClient.update("inventario_sucursales", `id=eq.${id}`, {
+          eliminado: true,
+          actualizado_por_admin: true,
+          ultima_actualizacion: nowISOFull()
+        });
+        await window.sivenClient.insert("inventario_sucursales", {
+          sucursal_id: sid,
+          codigo_barras: codigo,
+          ...payloadBase
+        });
+        $("modal-edit-prod").classList.add("hidden");
+        toast("✅ Producto y código actualizados en la nube (bajará a caja automáticamente).");
+      } else {
+        await window.sivenClient.insert("inventario_sucursales", {
+          sucursal_id: sid,
+          codigo_barras: codigo,
+          ...payloadBase
+        });
+        $("modal-edit-prod").classList.add("hidden");
+        toast(
+          mode === "duplicate"
+            ? "✅ Producto duplicado en la nube (bajará a caja automáticamente)."
+            : "✅ Producto agregado en la nube (bajará a caja automáticamente)."
+        );
+      }
+    } else {
+      await window.sivenClient.update("inventario_sucursales", `id=eq.${id}`, payloadBase);
+      $("modal-edit-prod").classList.add("hidden");
+      toast("✅ Producto actualizado en la nube (bajará a caja automáticamente).");
+    }
+
+    await refreshAllData();
+    if (mode === "from_conteo" || state.activeTab === "conteos") {
+      await fetchActiveCountOnly(false);
+    }
   } catch (err) {
     toast(`⚠ Error al guardar: ${err.message}`);
+  } finally {
+    btnSub.disabled = false;
+    btnSub.textContent = prevTxt;
   }
 }
 
@@ -1658,7 +1948,8 @@ async function toggleWaBotActiveChat() {
 }
 
 // ==================== ESCÁNER DE CÁMARA ====================
-async function openBarcodeScanner() {
+async function openBarcodeScanner(target = "inv_search") {
+  state.scannerTarget = typeof target === "string" ? target : "inv_search";
   $("modal-scanner").classList.remove("hidden");
   const msg = $("scanner-msg");
   if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
@@ -1685,9 +1976,15 @@ async function openBarcodeScanner() {
           const codes = await detector.detect(video);
           if (codes && codes.length > 0) {
             const raw = codes[0].rawValue;
+            const tgt = state.scannerTarget;
             closeBarcodeScanner();
-            $("inp-busq-inv").value = raw;
-            renderInventario();
+            if (tgt === "ep_codigo") {
+              $("ep-codigo").value = raw;
+              $("ep-nombre").focus();
+            } else {
+              $("inp-busq-inv").value = raw;
+              renderInventario();
+            }
             toast(`📷 Código leído: ${raw}`);
             return;
           }
@@ -1929,10 +2226,12 @@ function bindEvents() {
   $("inp-busq-cli").addEventListener("input", renderClientes);
   $("sel-otros-vista").addEventListener("change", renderOtrosGiros);
 
+  $("btn-new-prod").addEventListener("click", () => openNewProductModal(null));
+  $("btn-ep-scan").addEventListener("click", () => openBarcodeScanner("ep_codigo"));
   $("form-edit-prod").addEventListener("submit", saveEditProduct);
   $("btn-open-mass-price").addEventListener("click", () => $("modal-mass-price").classList.remove("hidden"));
   $("form-mass-price").addEventListener("submit", saveMassPrice);
-  $("btn-open-scanner").addEventListener("click", openBarcodeScanner);
+  $("btn-open-scanner").addEventListener("click", () => openBarcodeScanner("inv_search"));
   $("btn-close-scanner").addEventListener("click", closeBarcodeScanner);
   $("form-puntos").addEventListener("submit", savePuntosAjuste);
   $("btn-nueva-suc").addEventListener("click", () => $("modal-nueva-suc").classList.remove("hidden"));

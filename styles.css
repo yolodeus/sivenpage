@@ -1174,3 +1174,50 @@ table.siven-table tbody tr.clickable {
   word-break: break-all;
   margin-top: 1px;
 }
+
+/* ==================== ACCIONES DE INVENTARIO Y CONTEO (v1.7) ==================== */
+.inv-actions {
+  display: flex;
+  gap: 5px;
+  align-items: center;
+  flex-wrap: nowrap;
+}
+
+.btn-xs {
+  padding: 5px 8px;
+  font-size: 11.5px;
+  border-radius: 7px;
+  line-height: 1.2;
+}
+
+.check-row {
+  display: flex;
+  gap: 12px;
+  flex-wrap: wrap;
+  margin: 4px 0 12px;
+  padding: 8px 10px;
+  background: #f8fafc;
+  border: 1px solid #cbd5e1;
+  border-radius: 9px;
+}
+
+.check-row label {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 12.5px;
+  font-weight: 700;
+  color: var(--siven-navy);
+  cursor: pointer;
+}
+
+.input-with-btn {
+  display: flex;
+  gap: 6px;
+  align-items: stretch;
+}
+
+.input-with-btn input {
+  flex: 1 1 auto;
+  min-width: 0;
+}

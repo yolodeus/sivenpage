@@ -174,8 +174,8 @@
       <!-- Escáner Continuo de Códigos de Barras -->
       <section class="section-card">
         <div class="mode-toggle-row">
-          <button type="button" id="btn-scan-mode-rapid" class="scan-mode-btn active">⚡ Escaneo +1 (Rápido)</button>
-          <button type="button" id="btn-scan-mode-ask" class="scan-mode-btn">🔢 Preguntar Cantidad</button>
+          <button type="button" id="btn-scan-mode-ask" class="scan-mode-btn active">🔢 Cantidad + Aceptar</button>
+          <button type="button" id="btn-scan-mode-rapid" class="scan-mode-btn">⚡ +1 Directo</button>
         </div>
 
         <div id="emp-scanner-wrap" class="scanner-viewport-wrap hidden">
@@ -200,16 +200,20 @@
         <div id="emp-search-results" class="search-results-dropdown hidden"></div>
       </section>
 
-      <!-- Tarjeta Grande del Último Artículo Escaneado -->
+      <!-- Recuadro de Confirmación del Producto Escaneado (solo se muestra al escanear y desaparece al Aceptar) -->
       <section id="emp-last-card" class="last-scanned-card hidden">
-        <div class="last-scanned-label">✅ ÚLTIMO ARTÍCULO ESCANEADO</div>
+        <div id="emp-last-label" class="last-scanned-label">📦 PRODUCTO ESCANEADO — INGRESA CANTIDAD</div>
         <div id="emp-last-name" class="last-scanned-name">—</div>
         <div id="emp-last-meta" class="last-scanned-meta">Código: — · Ubicación: —</div>
         <div class="qty-stepper">
           <button type="button" id="btn-last-minus" class="qty-btn minus">−</button>
-          <input id="inp-last-qty" type="number" step="0.001" min="0" class="qty-input-big" value="1" />
+          <input id="inp-last-qty" type="number" step="0.001" min="0.001" inputmode="decimal" class="qty-input-big" value="1" />
           <button type="button" id="btn-last-plus" class="qty-btn plus">+</button>
           <button type="button" id="btn-last-plus5" class="qty-btn plus5">+5</button>
+        </div>
+        <div class="last-scanned-actions">
+          <button type="button" id="btn-last-cancel" class="btn btn-cancel-scan">✕ Cancelar</button>
+          <button type="button" id="btn-last-accept" class="btn btn-accent">✔ Aceptar y Agregar</button>
         </div>
       </section>
 
@@ -775,28 +779,6 @@
   </div>
 
   <!-- ==================== MODALES ==================== -->
-  <!-- Modal Cantidad Rápida al Escanear (Modo Empleado) -->
-  <div id="modal-emp-qty" class="modal-backdrop hidden">
-    <div class="modal-box">
-      <div class="modal-header">
-        <h3>🔢 Capturar Cantidad Contada</h3>
-        <button type="button" class="modal-close" data-close="modal-emp-qty">✕</button>
-      </div>
-      <form id="form-emp-qty">
-        <p id="eq-prod-name" style="font-weight:800;font-size:15px;margin:0 0 4px;color:#071525;"></p>
-        <p id="eq-prod-code" style="font-size:12px;color:#64748b;margin:0 0 12px;"></p>
-        <div class="field">
-          <label for="eq-inp-qty">¿Cuántas piezas hay? (se sumarán al conteo)</label>
-          <input id="eq-inp-qty" type="number" step="0.001" min="0.001" value="1" class="qty-input-big" required />
-        </div>
-        <div style="display:flex;gap:8px;margin-top:12px;">
-          <button type="button" class="btn btn-soft" style="flex:1;" data-close="modal-emp-qty">Cancelar</button>
-          <button type="submit" class="btn btn-accent" style="flex:2;">✔ Sumar al Conteo</button>
-        </div>
-      </form>
-    </div>
-  </div>
-
   <!-- Modal Detalle y Aprobación de Conteo (Solo Admin) -->
   <div id="modal-conteo-det" class="modal-backdrop hidden">
     <div class="modal-box" style="max-width:740px;">

@@ -1,13 +1,14 @@
 /**
- * conteo.js — Terminal Portátil de Conteo Ciego de Mercancía — SIVEN Móvil (v1.5).
+ * conteo.js — Terminal Portátil de Conteo Ciego de Mercancía — SIVEN Móvil (v1.8).
  *
- * Ahorro máximo de megas en Supabase (Diseño Incremental):
- * - Descarga el catálogo ciego 1 sola vez al iniciar sesión (SIN stock teórico ni precios).
- * - Mientras el empleado escanea o edita cantidades en su tabla, todo ocurre localmente (0 KB de red).
- * - Al presionar "💾 Guardar Conteo", envía ÚNICAMENTE los renglones nuevos, editados o eliminados
- *   a la tabla activa de su sucursal (`conteo_activo_sucursales`) en una sola petición compacta.
- * - Si se equivoca en una cantidad (incluso después de guardar), edita el número directo en la tabla
- *   y vuelve a presionar "💾 Guardar Conteo" para corregir ese renglón en la pantalla del dueño.
+ * Flujo ágil sin congelar la cámara:
+ * - La cámara se mantiene activa y fluida en todo momento (detección regulada cada ~180 ms,
+ *   sin cuadros bloqueantes `window.confirm` ni ventanas modales encima del video).
+ * - Al escanear un producto, aparece el recuadro de cantidad con botones − / + / +5 / ✔ Aceptar.
+ * - El producto NO se agrega a la tabla del conteo hasta pulsar "✔ Aceptar y Agregar".
+ * - Al pulsar "✔ Aceptar" (o "✕ Cancelar"), el recuadro se oculta de inmediato y la cámara
+ *   queda lista para leer el siguiente producto.
+ * - Al pulsar "💾 Guardar Conteo", envía únicamente los cambios a `conteo_activo_sucursales`.
  */
 
 window.SivenConteoMovil = (function () {
@@ -18,16 +19,16 @@ window.SivenConteoMovil = (function () {
     byCode: {},        // mapa normalizado codigo -> item
     counts: {},        // { codigo: { codigo, nombre, localizacion, departamento, cantidad, actualizado_en, no_en_catalogo, dirty, synced } }
     deletedCodes: [],  // códigos que estaban sincronizados y el empleado borró de su tabla
-    lastCode: "",
-    scanMode: "rapid", // "rapid" (+1) | "ask" (preguntar cantidad)
+    scanMode: "ask",   // "ask" (Cantidad + Aceptar — por defecto) | "rapid" (+1 Directo)
     soundOn: true,
     camActive: false,
     camStream: null,
-    camLoopId: null,
+    camTimerId: null,
+    camDetectBusy: false,
     html5Qr: null,
     lastScannedRaw: "",
     lastScannedAt: 0,
-    pendingAskItem: null,
+    pendingItem: null, // Producto recién escaneado esperando pulsar "✔ Aceptar" para agregarse a la lista
     audioCtx: null,
     initialized: false
   };
@@ -48,7 +49,7 @@ window.SivenConteoMovil = (function () {
     el.textContent = msg;
     el.classList.remove("hidden");
     clearTimeout(el._t);
-    el._t = setTimeout(() => el.classList.add("hidden"), 3000);
+    el._t = setTimeout(() => el.classList.add("hidden"), 2800);
   }
 
   function playBeep(ok = true) {
@@ -73,17 +74,24 @@ window.SivenConteoMovil = (function () {
         osc.stop(st.audioCtx.currentTime + 0.1);
       } else {
         osc.type = "sawtooth";
-        osc.frequency.setValueAtTime(320, st.audioCtx.currentTime);
-        gain.gain.setValueAtTime(0.16, st.audioCtx.currentTime);
-        gain.gain.exponentialRampToValueAtTime(0.001, st.audioCtx.currentTime + 0.22);
+        osc.frequency.setValueAtTime(340, st.audioCtx.currentTime);
+        gain.gain.setValueAtTime(0.14, st.audioCtx.currentTime);
+        gain.gain.exponentialRampToValueAtTime(0.001, st.audioCtx.currentTime + 0.2);
         osc.start();
-        osc.stop(st.audioCtx.currentTime + 0.24);
+        osc.stop(st.audioCtx.currentTime + 0.22);
       }
     } catch (_e) {}
 
     try {
-      if (navigator.vibrate) navigator.vibrate(ok ? 55 : [80, 50, 80]);
+      if (navigator.vibrate) navigator.vibrate(ok ? 55 : [70, 45, 70]);
     } catch (_e) {}
+  }
+
+  function ensureVideoPlaying() {
+    const video = $("emp-scanner-video");
+    if (st.camActive && st.camStream && video && video.paused && video.readyState >= 2) {
+      video.play().catch(() => {});
+    }
   }
 
   function draftStorageKey() {
@@ -99,7 +107,6 @@ window.SivenConteoMovil = (function () {
         JSON.stringify({
           counts: st.counts,
           deletedCodes: st.deletedCodes,
-          lastCode: st.lastCode,
           depto: $("emp-sel-depto") ? $("emp-sel-depto").value : "Conteo General",
           pasillo: $("emp-inp-pasillo") ? $("emp-inp-pasillo").value : "",
           notas: $("emp-notas") ? $("emp-notas").value : ""
@@ -111,14 +118,13 @@ window.SivenConteoMovil = (function () {
   function loadDraft() {
     st.counts = {};
     st.deletedCodes = [];
-    st.lastCode = "";
+    st.pendingItem = null;
     try {
       const raw = localStorage.getItem(draftStorageKey());
       if (!raw) return;
       const d = JSON.parse(raw);
       if (d && typeof d.counts === "object") st.counts = d.counts || {};
       if (d && Array.isArray(d.deletedCodes)) st.deletedCodes = d.deletedCodes;
-      if (d && d.lastCode) st.lastCode = d.lastCode;
       if (d && d.pasillo && $("emp-inp-pasillo")) $("emp-inp-pasillo").value = d.pasillo;
       if (d && d.notas && $("emp-notas")) $("emp-notas").value = d.notas;
       if (d && d.depto && $("emp-sel-depto")) {
@@ -137,7 +143,8 @@ window.SivenConteoMovil = (function () {
     }
     st.counts = {};
     st.deletedCodes = [];
-    st.lastCode = "";
+    st.pendingItem = null;
+    hidePendingCard();
     if ($("emp-notas")) $("emp-notas").value = "";
     if ($("emp-inp-pasillo")) $("emp-inp-pasillo").value = "";
     localStorage.removeItem(draftStorageKey());
@@ -177,7 +184,7 @@ window.SivenConteoMovil = (function () {
       $("emp-cat-badge").textContent = `${st.catalog.length} artículos`;
       notify(`📦 Catálogo ciego listo (${st.catalog.length} artículos).`);
     } catch (err) {
-      const m = String(err && err.message || "");
+      const m = String((err && err.message) || "");
       if (/inv[aá]lid|incorrect|desactivad/i.test(m) && typeof window.sivenForceEmpRelogin === "function") {
         window.sivenForceEmpRelogin("Tus credenciales de empleado fueron modificadas. Actualiza tu usuario y contraseña para continuar.");
         return;
@@ -187,12 +194,11 @@ window.SivenConteoMovil = (function () {
     }
   }
 
-  function addCountToProduct(prodObj, deltaQty) {
+  function addCountToProduct(prodObj, deltaQty, beep = true) {
     const cod = String(prodObj.codigo_barras || prodObj.codigo || "").trim();
     if (!cod) return;
     const prev = st.counts[cod];
     const nuevaCant = Math.max(0, Math.round(((prev ? Number(prev.cantidad) : 0) + Number(deltaQty || 1)) * 1000) / 1000);
-    // Si estaba marcado para eliminar, quitarlo de deletedCodes
     st.deletedCodes = st.deletedCodes.filter((c) => c !== cod);
 
     st.counts[cod] = {
@@ -206,8 +212,7 @@ window.SivenConteoMovil = (function () {
       dirty: true,
       actualizado_en: Date.now()
     };
-    st.lastCode = cod;
-    playBeep(true);
+    if (beep) playBeep(true);
     saveDraft();
     renderCountUI();
   }
@@ -241,11 +246,100 @@ window.SivenConteoMovil = (function () {
       st.deletedCodes.push(cod);
     }
     delete st.counts[cod];
-    if (st.lastCode === cod) {
-      st.lastCode = Object.keys(st.counts)[0] || "";
-    }
     saveDraft();
     renderCountUI();
+  }
+
+  // ==================== RECUADRO INLINE DE CANTIDAD + BOTÓN ACEPTAR ====================
+  function showPendingCard(prodObj) {
+    st.pendingItem = prodObj;
+    const card = $("emp-last-card");
+    const cod = String(prodObj.codigo_barras || prodObj.codigo || "").trim();
+    const prevQty = st.counts[cod] ? Number(st.counts[cod].cantidad || 0) : 0;
+    const esNuevo = Boolean(prodObj.no_en_catalogo);
+
+    card.classList.toggle("is-unregistered", esNuevo);
+    $("emp-last-label").textContent = esNuevo
+      ? "⚠ PRODUCTO NO REGISTRADO — INGRESA CANTIDAD Y ACEPTA"
+      : "📦 PRODUCTO ESCANEADO — INGRESA CANTIDAD Y ACEPTA";
+    $("emp-last-name").textContent = prodObj.nombre || cod;
+
+    const metaParts = [`Código: ${cod}`, `Estante: ${prodObj.localizacion || "—"}`];
+    if (prevQty > 0) {
+      metaParts.push(`Ya en lista: ${prevQty} (se sumará)`);
+    }
+    $("emp-last-meta").textContent = metaParts.join(" · ");
+    $("inp-last-qty").value = "1";
+    card.classList.remove("hidden");
+
+    const pill = $("emp-scanner-pill");
+    if (pill) pill.textContent = "✏ Ingresa cantidad y pulsa ✔ Aceptar";
+
+    ensureVideoPlaying();
+  }
+
+  function hidePendingCard() {
+    st.pendingItem = null;
+    const card = $("emp-last-card");
+    if (card) {
+      card.classList.add("hidden");
+      card.classList.remove("is-unregistered");
+    }
+    const pill = $("emp-scanner-pill");
+    if (pill && st.camActive) {
+      pill.textContent = "📷 Cámara activa — apunta al siguiente código";
+    }
+    ensureVideoPlaying();
+  }
+
+  function adjustPendingQty(delta) {
+    if (!st.pendingItem) return;
+    const inp = $("inp-last-qty");
+    const cur = Number(String(inp.value || "0").replace(",", ".")) || 0;
+    const next = Math.max(0.001, Math.round((cur + delta) * 1000) / 1000);
+    // Si estaba en 1 y pulsan −, mantener mínimo 1 para piezas enteras (o 0.1 si es granel)
+    if (delta < 0 && cur <= 1 && !st.pendingItem.es_granel) {
+      inp.value = "1";
+      return;
+    }
+    inp.value = String(next);
+    ensureVideoPlaying();
+  }
+
+  function acceptPendingItem() {
+    if (!st.pendingItem) return;
+    const rawQty = String($("inp-last-qty").value || "").replace(",", ".").trim();
+    const qty = Math.round(Number(rawQty) * 1000) / 1000;
+    if (Number.isNaN(qty) || qty <= 0) {
+      notify("⚠ Ingresa una cantidad mayor a 0.");
+      $("inp-last-qty").focus();
+      $("inp-last-qty").select();
+      return;
+    }
+
+    const item = st.pendingItem;
+    const cod = String(item.codigo_barras || item.codigo || "").trim();
+    // Ocultar recuadro antes de re-renderizar y agregar a la lista
+    st.pendingItem = null;
+    st.lastScannedRaw = cod;
+    st.lastScannedAt = Date.now();
+
+    addCountToProduct(item, qty, false);
+    playBeep(true);
+    hidePendingCard();
+
+    const totalAhora = st.counts[cod] ? st.counts[cod].cantidad : qty;
+    notify(`✔ Agregado: +${qty} ${item.nombre.slice(0, 28)} (Total: ${totalAhora})`);
+    ensureVideoPlaying();
+  }
+
+  function cancelPendingItem() {
+    if (!st.pendingItem) return;
+    const cod = String(st.pendingItem.codigo_barras || st.pendingItem.codigo || "").trim();
+    st.lastScannedRaw = cod;
+    st.lastScannedAt = Date.now();
+    hidePendingCard();
+    notify("Escaneo descartado. Apunta al siguiente producto.");
   }
 
   function handleScannedCode(rawCode) {
@@ -254,47 +348,29 @@ window.SivenConteoMovil = (function () {
 
     const hit = st.byCode[clean.toLowerCase()];
     if (!hit) {
+      // Sin window.confirm() para NO congelar nunca la cámara: se muestra directo en el recuadro con Aceptar/Cancelar
       playBeep(false);
-      const registrar = window.confirm(
-        `El código "${clean}" no apareció en el catálogo de esta sucursal.\n\n¿Deseas contarlo de todas formas para reportarlo al Administrador?`
-      );
-      if (!registrar) return;
       const itemExtra = {
         codigo_barras: clean,
         nombre: `[Sin registrar] ${clean}`,
         localizacion: $("emp-inp-pasillo").value.trim() || "Sin ubicación",
         departamento: $("emp-sel-depto").value || "Conteo General",
-        no_en_catalogo: true
+        no_en_catalogo: true,
+        es_granel: false
       };
-      if (st.scanMode === "ask") {
-        openAskQtyModal(itemExtra);
-      } else {
-        addCountToProduct(itemExtra, 1);
-      }
+      showPendingCard(itemExtra);
       return;
     }
 
     if (st.scanMode === "ask" || hit.es_granel) {
       playBeep(true);
-      openAskQtyModal(hit);
+      showPendingCard(hit);
     } else {
-      addCountToProduct(hit, 1);
+      addCountToProduct(hit, 1, true);
       const pill = $("emp-scanner-pill");
-      if (pill) pill.textContent = `✅ +1 ${hit.nombre.slice(0, 26)} (Total: ${st.counts[hit.codigo_barras].cantidad})`;
+      if (pill) pill.textContent = `✅ +1 ${hit.nombre.slice(0, 24)} (Total: ${st.counts[hit.codigo_barras].cantidad})`;
+      ensureVideoPlaying();
     }
-  }
-
-  function openAskQtyModal(prodObj) {
-    st.pendingAskItem = prodObj;
-    $("eq-prod-name").textContent = prodObj.nombre || prodObj.codigo_barras;
-    const prevQty = st.counts[prodObj.codigo_barras] ? st.counts[prodObj.codigo_barras].cantidad : 0;
-    $("eq-prod-code").textContent = `Código: ${prodObj.codigo_barras} · Ya contadas: ${prevQty}`;
-    $("eq-inp-qty").value = "1";
-    $("modal-emp-qty").classList.remove("hidden");
-    setTimeout(() => {
-      $("eq-inp-qty").focus();
-      $("eq-inp-qty").select();
-    }, 60);
   }
 
   function countPendingChanges() {
@@ -314,7 +390,6 @@ window.SivenConteoMovil = (function () {
     $("emp-kpi-skus").textContent = String(totalSkus);
     $("emp-kpi-piezas").textContent = String(totalPiezas);
 
-    // Actualizar texto y color del botón principal Guardar Conteo
     const btnSave = $("btn-emp-submit-count");
     if (btnSave) {
       if (pendCount > 0) {
@@ -329,20 +404,12 @@ window.SivenConteoMovil = (function () {
       }
     }
 
-    // Tarjeta del último artículo escaneado
-    const lastCard = $("emp-last-card");
-    const lastItem = st.lastCode ? st.counts[st.lastCode] : entries[0];
-    if (lastItem) {
-      st.lastCode = lastItem.codigo;
-      lastCard.classList.remove("hidden");
-      $("emp-last-name").textContent = lastItem.nombre;
-      $("emp-last-meta").textContent = `Código: ${lastItem.codigo} · Estante: ${lastItem.localizacion || "—"}`;
-      $("inp-last-qty").value = String(lastItem.cantidad);
-    } else {
-      lastCard.classList.add("hidden");
+    // Mantener oculto el recuadro si NO hay un producto escaneado pendiente de aceptar
+    if (!st.pendingItem) {
+      const lastCard = $("emp-last-card");
+      if (lastCard) lastCard.classList.add("hidden");
     }
 
-    // Tabla editable de productos contados
     const tbody = $("tbody-emp-conteo");
     const emptyBox = $("emp-empty-table");
     const tableWrap = $("emp-table-wrap");
@@ -389,7 +456,6 @@ window.SivenConteoMovil = (function () {
       b.addEventListener("click", () => {
         const c = b.dataset.cMinus;
         if (st.counts[c]) {
-          st.lastCode = c;
           setExactCount(c, Math.max(0, Number(st.counts[c].cantidad) - 1), false);
         }
       });
@@ -399,7 +465,6 @@ window.SivenConteoMovil = (function () {
       b.addEventListener("click", () => {
         const c = b.dataset.cPlus;
         if (st.counts[c]) {
-          st.lastCode = c;
           setExactCount(c, Number(st.counts[c].cantidad) + 1, false);
           playBeep(true);
         }
@@ -409,7 +474,6 @@ window.SivenConteoMovil = (function () {
     tbody.querySelectorAll("input[data-c-input]").forEach((inp) => {
       inp.addEventListener("change", () => {
         const c = inp.dataset.cInput;
-        st.lastCode = c;
         setExactCount(c, inp.value, false);
         notify("✏ Cantidad editada. Pulsa 'Guardar Conteo' para actualizarla.");
       });
@@ -466,15 +530,21 @@ window.SivenConteoMovil = (function () {
     });
   }
 
-  // ==================== ESCÁNER CONTINUO DE CÁMARA ====================
+  // ==================== ESCÁNER CONTINUO DE CÁMARA (SIEMPRE FLUIDO, SIN CONGELARSE) ====================
   function onCameraCodeDetected(rawValue) {
-    const now = Date.now();
-    if (rawValue === st.lastScannedRaw && now - st.lastScannedAt < 1300) return;
-    if (!$("modal-emp-qty").classList.contains("hidden")) return;
+    const clean = String(rawValue || "").trim();
+    if (!clean) return;
+    // Si hay un producto esperando que el empleado ingrese cantidad y pulse ✔ Aceptar,
+    // la cámara sigue en vivo sin congelarse pero no sobreescribe el producto pendiente.
+    if (st.pendingItem) return;
 
-    st.lastScannedRaw = rawValue;
+    const now = Date.now();
+    // Evitar lectura repetida del MISMO código durante 1.1s (cualquier código diferente entra al instante)
+    if (clean === st.lastScannedRaw && now - st.lastScannedAt < 1100) return;
+
+    st.lastScannedRaw = clean;
     st.lastScannedAt = now;
-    handleScannedCode(rawValue);
+    handleScannedCode(clean);
   }
 
   async function startCameraScanner() {
@@ -490,30 +560,40 @@ window.SivenConteoMovil = (function () {
         });
         st.camStream = stream;
         st.camActive = true;
-        $("emp-scanner-video").classList.remove("hidden");
+        st.camDetectBusy = false;
+        const video = $("emp-scanner-video");
+        video.classList.remove("hidden");
         $("emp-qr-reader").classList.add("hidden");
         $("emp-laser-line").classList.remove("hidden");
-        $("emp-scanner-video").srcObject = stream;
-        await $("emp-scanner-video").play();
+        video.srcObject = stream;
+        await video.play();
 
         const detector = new window.BarcodeDetector({
           formats: ["ean_13", "ean_8", "code_128", "code_39", "upc_a", "upc_e", "itf", "qr_code"]
         });
-        pill.textContent = "📷 Listo — pasa el código de barras";
+        pill.textContent = "📷 Cámara activa — apunta al código de barras";
         $("btn-emp-toggle-cam").textContent = "⏹ Detener Escáner";
         $("btn-emp-toggle-cam").className = "btn btn-danger";
 
-        const loop = async () => {
+        // Ciclo regulado cada 180 ms (~5.5 lecturas/seg) para no saturar la GPU ni congelar el video
+        const tick = async () => {
           if (!st.camActive) return;
-          try {
-            const codes = await detector.detect($("emp-scanner-video"));
-            if (codes && codes.length > 0 && codes[0].rawValue) {
-              onCameraCodeDetected(codes[0].rawValue);
-            }
-          } catch (_e) {}
-          st.camLoopId = requestAnimationFrame(loop);
+          ensureVideoPlaying();
+          if (!st.camDetectBusy && !st.pendingItem && video.readyState >= 2) {
+            st.camDetectBusy = true;
+            try {
+              const codes = await detector.detect(video);
+              if (codes && codes.length > 0 && codes[0].rawValue) {
+                onCameraCodeDetected(codes[0].rawValue);
+              }
+            } catch (_e) {}
+            st.camDetectBusy = false;
+          }
+          if (st.camActive) {
+            st.camTimerId = setTimeout(tick, 180);
+          }
         };
-        loop();
+        st.camTimerId = setTimeout(tick, 180);
         return;
       } catch (err) {
         pill.textContent = `⚠ Error cámara: ${err.message}`;
@@ -530,12 +610,12 @@ window.SivenConteoMovil = (function () {
         st.html5Qr = new window.Html5Qrcode("emp-qr-reader");
         await st.html5Qr.start(
           { facingMode: "environment" },
-          { fps: 10, qrbox: { width: 250, height: 130 } },
+          { fps: 8, qrbox: { width: 240, height: 120 } },
           (decodedText) => onCameraCodeDetected(decodedText),
           () => {}
         );
         st.camActive = true;
-        pill.textContent = "📷 Listo (iOS) — pasa el código";
+        pill.textContent = "📷 Cámara activa — apunta al código";
         $("btn-emp-toggle-cam").textContent = "⏹ Detener Escáner";
         $("btn-emp-toggle-cam").className = "btn btn-danger";
         return;
@@ -551,9 +631,10 @@ window.SivenConteoMovil = (function () {
 
   async function stopCameraScanner() {
     st.camActive = false;
-    if (st.camLoopId) {
-      cancelAnimationFrame(st.camLoopId);
-      st.camLoopId = null;
+    st.camDetectBusy = false;
+    if (st.camTimerId) {
+      clearTimeout(st.camTimerId);
+      st.camTimerId = null;
     }
     if (st.camStream) {
       st.camStream.getTracks().forEach((t) => t.stop());
@@ -573,6 +654,10 @@ window.SivenConteoMovil = (function () {
 
   // ==================== GUARDAR CONTEO INCREMENTAL EN SUPABASE ====================
   async function saveCountToBranchTable() {
+    if (st.pendingItem) {
+      notify("⚠ Tienes un producto escaneado pendiente. Pulsa '✔ Aceptar y Agregar' o '✕ Cancelar' primero.");
+      return;
+    }
     const entries = Object.values(st.counts);
     const itemsDelta = entries.filter((x) => x.dirty || !x.synced);
     const deletedCodes = st.deletedCodes.slice();
@@ -597,7 +682,6 @@ window.SivenConteoMovil = (function () {
 
     try {
       const res = await window.sivenClient.saveActiveCountIncremental(zona, notas, itemsDelta, deletedCodes);
-      // Marcar como guardados los renglones enviados (sin borrar la tabla para que pueda seguir editando si se equivocó!)
       for (const it of itemsDelta) {
         if (st.counts[it.codigo]) {
           st.counts[it.codigo].synced = true;
@@ -609,7 +693,7 @@ window.SivenConteoMovil = (function () {
       renderCountUI();
       notify(`✅ Guardado en la tabla de tu sucursal (${res.guardados || itemsDelta.length} actualizado(s)).`);
     } catch (err) {
-      const m = String(err && err.message || "");
+      const m = String((err && err.message) || "");
       if (/inv[aá]lid|incorrect|desactivad/i.test(m) && typeof window.sivenForceEmpRelogin === "function") {
         window.sivenForceEmpRelogin("Tu usuario o contraseña cambiaron en SIVEN. Tu conteo local sigue guardado: inicia sesión de nuevo para enviarlo.");
         return;
@@ -625,18 +709,19 @@ window.SivenConteoMovil = (function () {
     if (st.initialized) return;
     st.initialized = true;
 
-    $("btn-scan-mode-rapid").addEventListener("click", () => {
-      st.scanMode = "rapid";
-      $("btn-scan-mode-rapid").classList.add("active");
-      $("btn-scan-mode-ask").classList.remove("active");
-      notify("⚡ Modo rápido: cada escaneo suma +1.");
-    });
-
     $("btn-scan-mode-ask").addEventListener("click", () => {
       st.scanMode = "ask";
       $("btn-scan-mode-ask").classList.add("active");
       $("btn-scan-mode-rapid").classList.remove("active");
-      notify("🔢 Modo cantidad: pregunta cuántas piezas al escanear.");
+      notify("🔢 Modo Cantidad + Aceptar: confirma cada producto antes de agregarlo.");
+    });
+
+    $("btn-scan-mode-rapid").addEventListener("click", () => {
+      st.scanMode = "rapid";
+      $("btn-scan-mode-rapid").classList.add("active");
+      $("btn-scan-mode-ask").classList.remove("active");
+      hidePendingCard();
+      notify("⚡ Modo +1 Directo: cada escaneo suma 1 pieza al instante.");
     });
 
     $("btn-emp-toggle-cam").addEventListener("click", () => {
@@ -673,36 +758,28 @@ window.SivenConteoMovil = (function () {
       handleScannedCode(val);
     });
 
-    $("btn-last-minus").addEventListener("click", () => {
-      if (st.lastCode && st.counts[st.lastCode]) {
-        setExactCount(st.lastCode, Math.max(0, Number(st.counts[st.lastCode].cantidad) - 1), false);
-      }
-    });
+    // Controles del recuadro inline de confirmación (sin agregar a lista hasta pulsar ✔ Aceptar)
+    $("btn-last-minus").addEventListener("click", () => adjustPendingQty(-1));
     $("btn-last-plus").addEventListener("click", () => {
-      if (st.lastCode && st.counts[st.lastCode]) {
-        setExactCount(st.lastCode, Number(st.counts[st.lastCode].cantidad) + 1, false);
-        playBeep(true);
-      }
+      adjustPendingQty(1);
+      playBeep(true);
     });
     $("btn-last-plus5").addEventListener("click", () => {
-      if (st.lastCode && st.counts[st.lastCode]) {
-        setExactCount(st.lastCode, Number(st.counts[st.lastCode].cantidad) + 5, false);
-        playBeep(true);
+      adjustPendingQty(5);
+      playBeep(true);
+    });
+    $("inp-last-qty").addEventListener("focus", (e) => {
+      try { e.target.select(); } catch (_e) {}
+      ensureVideoPlaying();
+    });
+    $("inp-last-qty").addEventListener("keydown", (e) => {
+      if (e.key === "Enter") {
+        e.preventDefault();
+        acceptPendingItem();
       }
     });
-    $("inp-last-qty").addEventListener("change", (e) => {
-      if (st.lastCode) setExactCount(st.lastCode, e.target.value, false);
-    });
-
-    $("form-emp-qty").addEventListener("submit", (e) => {
-      e.preventDefault();
-      const qty = Number($("eq-inp-qty").value || 0);
-      if (st.pendingAskItem && qty > 0) {
-        addCountToProduct(st.pendingAskItem, qty);
-      }
-      st.pendingAskItem = null;
-      $("modal-emp-qty").classList.add("hidden");
-    });
+    $("btn-last-accept").addEventListener("click", acceptPendingItem);
+    $("btn-last-cancel").addEventListener("click", cancelPendingItem);
 
     $("emp-sel-depto").addEventListener("change", saveDraft);
     $("emp-inp-pasillo").addEventListener("input", saveDraft);
@@ -716,12 +793,14 @@ window.SivenConteoMovil = (function () {
     bindOnce();
     const emp = window.sivenClient.empSession;
     $("emp-hdr-sub").textContent = `${emp.sucursal_nombre} · ${emp.nombre_completo || emp.usuario}`;
+    hidePendingCard();
     await loadBlindCatalog();
     loadDraft();
     renderCountUI();
   }
 
   function close() {
+    hidePendingCard();
     stopCameraScanner();
   }
 

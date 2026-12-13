@@ -818,14 +818,14 @@ table.siven-table tbody tr.clickable {
 
 #emp-scanner-video {
   width: 100%;
-  height: 230px;
+  height: 195px;
   object-fit: cover;
   display: block;
 }
 
 #emp-qr-reader {
   width: 100%;
-  min-height: 230px;
+  min-height: 195px;
 }
 
 .scanner-laser-line {
@@ -1220,4 +1220,34 @@ table.siven-table tbody tr.clickable {
 .input-with-btn input {
   flex: 1 1 auto;
   min-width: 0;
+}
+
+/* ==================== CONFIRMACIÓN INLINE DE PRODUCTO ESCANEADO (v1.8) ==================== */
+.last-scanned-card.is-unregistered {
+  border: 2px solid #f59e0b;
+}
+
+.last-scanned-actions {
+  display: grid;
+  grid-template-columns: 1fr 2fr;
+  gap: 8px;
+  margin-top: 12px;
+}
+
+.last-scanned-actions .btn {
+  height: 44px;
+  font-size: 14px;
+  font-weight: 800;
+}
+
+.btn-cancel-scan {
+  background: rgba(255, 255, 255, 0.14);
+  color: #f8fafc;
+  border: 1px solid rgba(255, 255, 255, 0.25);
+  border-radius: 10px;
+  cursor: pointer;
+}
+
+.btn-cancel-scan:hover {
+  background: rgba(255, 255, 255, 0.22);
 }

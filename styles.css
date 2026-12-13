@@ -1251,3 +1251,37 @@ table.siven-table tbody tr.clickable {
 .btn-cancel-scan:hover {
   background: rgba(255, 255, 255, 0.22);
 }
+
+/* ==================== INVENTARIO EN NUBE (20 POR PÁGINA · v1.10) ==================== */
+.inv-meta-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+  background: #f0f9ff;
+  border: 1px solid #bae6fd;
+  color: #0c4a6e;
+  border-radius: 9px;
+  padding: 7px 11px;
+  font-size: 12px;
+  font-weight: 700;
+  margin-bottom: 10px;
+}
+
+.inv-pager-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+  margin-top: 10px;
+  padding-top: 10px;
+  border-top: 1px solid #e2e8f0;
+}
+
+.inv-pager-info {
+  font-size: 12px;
+  font-weight: 700;
+  color: #334155;
+}

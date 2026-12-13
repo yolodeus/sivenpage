@@ -427,12 +427,18 @@
           </div>
 
           <div class="toolbar-inline">
-            <input id="inp-busq-inv" type="search" placeholder="🔍 Buscar código, nombre, estante o categoría..." />
+            <input id="inp-busq-inv" type="search" placeholder="🔍 Buscar en Supabase (código, nombre, estante o categoría)..." />
+            <button type="button" id="btn-inv-buscar" class="btn btn-primary btn-sm">🔍 Buscar</button>
             <select id="sel-filtro-inv" style="flex:0 1 190px;">
               <option value="TODOS">Todos los artículos</option>
               <option value="BAJO">⚠ Solo Stock Bajo</option>
               <option value="AGOTADO">🔴 Solo Agotados (0)</option>
             </select>
+          </div>
+
+          <div id="inv-status-bar" class="inv-meta-bar">
+            <span id="inv-status-text">📦 Mostrando 20 productos desde Supabase (busca cualquiera arriba)</span>
+            <button type="button" id="btn-inv-clear-search" class="btn btn-soft btn-xs hidden">✕ Limpiar búsqueda</button>
           </div>
 
           <div class="table-wrap">
@@ -451,6 +457,12 @@
               </thead>
               <tbody id="tbody-inv"></tbody>
             </table>
+          </div>
+
+          <div id="inv-pager-bar" class="inv-pager-bar">
+            <button type="button" id="btn-inv-prev" class="btn btn-soft btn-sm" disabled>◀ 20 Anteriores</button>
+            <span id="inv-pager-info" class="inv-pager-info">Página 1</span>
+            <button type="button" id="btn-inv-next" class="btn btn-soft btn-sm" disabled>20 Siguientes ▶</button>
           </div>
         </div>
       </section>

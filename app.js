@@ -39,6 +39,16 @@ const state = {
   ventas: [],
   cortes: [],
   inventario: [],
+  invPageRows: [],
+  invPage: 0,
+  invTotalRows: null,
+  invTotalCatalogCount: null,
+  invAgotadosCount: null,
+  invSummaryRpc: null,
+  invSearchTimer: null,
+  invReqSeq: 0,
+  farmaciaInvCache: [],
+  abarrotesInvCache: [],
   clientes: [],
   empleados: [],
   traspasos: [],
@@ -61,6 +71,9 @@ const state = {
   scannerTarget: "inv_search",
   activeWaChat: null
 };
+
+const INV_PAGE_SIZE = 20;
+const INV_COLS_SELECT = "id,sucursal_id,codigo_barras,clave_alterna,nombre,es_servicio,es_granel,requiere_receta,categoria,departamento,precio_compra,precio_venta,existencia,stock_minimo,stock_maximo,localizacion,eliminado,datos_extendidos";
 
 // ==================== UTILIDADES ====================
 const $ = (id) => document.getElementById(id);
@@ -379,11 +392,10 @@ async function refreshAllData() {
   const sucFilter = sid > 0 ? `&sucursal_id=eq.${sid}` : "";
 
   try {
-    const [sucs, ventas, cortes, inv, cli, emps, trasps, waConvs, conteosRaw] = await Promise.all([
+    const [sucs, ventas, cortes, cli, emps, trasps, waConvs, conteosRaw] = await Promise.all([
       window.sivenClient.select("sucursales", "select=*&order=id.asc"),
       safeSelect("ventas_sucursales", `select=*&order=id.desc&limit=1500${sucFilter}`),
       safeSelect("cortes_movimientos_sucursales", `select=*&order=id.desc&limit=400${sucFilter}`),
-      safeSelect("inventario_sucursales", `select=id,sucursal_id,codigo_barras,clave_alterna,nombre,es_servicio,es_granel,requiere_receta,categoria,departamento,precio_compra,precio_venta,existencia,stock_minimo,stock_maximo,localizacion,eliminado,datos_extendidos&eliminado=eq.false&order=nombre.asc&limit=4000${sucFilter}`),
       safeSelect("clientes_sucursales", `select=*&eliminado=eq.false&order=nombre.asc&limit=1000${sucFilter}`),
       safeSelect("usuarios_sucursales", `select=*&eliminado=eq.false&order=sucursal_id.asc,usuario.asc${sucFilter}`),
       safeSelect("traspasos_documentos", "select=*&order=id.desc&limit=200"),
@@ -412,7 +424,6 @@ async function refreshAllData() {
     }
     state.ventas = ventas;
     state.cortes = cortes;
-    state.inventario = inv;
     state.clientes = cli;
     state.empleados = emps;
     state.traspasos = trasps;
@@ -442,6 +453,11 @@ async function refreshAllData() {
         safeSelect("giros_datos_nube", `select=*&eliminado=eq.false&limit=400${sucFilter}`).then((r) => { state.girosDatos = r; })
       );
     }
+    // Cargar ÚNICAMENTE 20 productos de la tabla de inventario + resumen ultraligero de KPIs
+    extraPromises.push(
+      fetchInventarioCloud(0, { silent: true }),
+      fetchInventarioKpiSummary()
+    );
     if (extraPromises.length) await Promise.all(extraPromises);
 
     renderEverything();
@@ -580,22 +596,20 @@ function renderKpisAndRanking() {
     }
   }
 
+  const rpcSum = state.invSummaryRpc;
   let valVenta = 0, valCosto = 0, totStockBajo = 0, totCad = 0, totProx30 = 0;
-  for (const it of state.inventario) {
-    const ex = Math.max(0, Number(it.existencia || 0));
-    const pc = Number(it.precio_compra || 0);
-    const pv = Number(it.precio_venta || 0);
-    const smin = Math.max(1, Number(it.stock_minimo || 5));
-    valVenta += ex * pv;
-    valCosto += ex * pc;
-    if (!it.es_servicio && Number(it.existencia || 0) <= smin) {
-      totStockBajo += 1;
-      const st = stats[Number(it.sucursal_id)];
-      if (st) st.stockBajo += 1;
+  if (rpcSum && typeof rpcSum === "object") {
+    valVenta = Number(rpcSum.valor_venta || 0);
+    valCosto = Number(rpcSum.valor_costo || 0);
+    totStockBajo = Number(rpcSum.stock_bajo || 0);
+    if (Array.isArray(rpcSum.por_sucursal)) {
+      for (const ps of rpcSum.por_sucursal) {
+        const st = stats[Number(ps.sucursal_id)];
+        if (st) st.stockBajo = Number(ps.stock_bajo || 0);
+      }
     }
-    const cad = clasificarCaducidad(it.datos_extendidos);
-    if (cad.estatus === "CADUCADO") totCad += 1;
-    else if (cad.estatus === "PROX_30") totProx30 += 1;
+  } else {
+    totStockBajo = state.invAgotadosCount !== null ? Number(state.invAgotadosCount) : 0;
   }
 
   const utilidad = totVentas - totCosto;
@@ -609,10 +623,19 @@ function renderKpisAndRanking() {
   $("kpi-margen").textContent = `Margen: ${margen}%`;
   $("kpi-tickets").textContent = totTickets.toLocaleString("es-MX");
   $("kpi-prom").textContent = `Prom: ${money(prom)}`;
-  $("kpi-inv-venta").textContent = money(valVenta);
-  $("kpi-inv-costo").textContent = `Costo: ${money(valCosto)}`;
-  $("kpi-alertas").textContent = `${totStockBajo} / ${totCad}`;
-  $("kpi-prox30").textContent = `Próx. 30d: ${totProx30}`;
+  if (rpcSum && typeof rpcSum === "object") {
+    const totArt = Number(rpcSum.total_skus || 0);
+    $("kpi-inv-venta").textContent = money(valVenta);
+    $("kpi-inv-costo").textContent = `Costo: ${money(valCosto)} · ${totArt.toLocaleString("es-MX")} arts.`;
+    $("kpi-alertas").textContent = `${totStockBajo} bajo / ${Number(rpcSum.agotados || 0)} agot.`;
+    $("kpi-prox30").textContent = `Modo ligero activo (20/pág)`;
+  } else {
+    const totArt = state.invTotalCatalogCount !== null ? state.invTotalCatalogCount : state.invPageRows.length;
+    $("kpi-inv-venta").textContent = `${Number(totArt).toLocaleString("es-MX")} arts.`;
+    $("kpi-inv-costo").textContent = `Catálogo en nube (20/pág)`;
+    $("kpi-alertas").textContent = state.invAgotadosCount !== null ? `${state.invAgotadosCount} agot.` : "—";
+    $("kpi-prox30").textContent = `Búsqueda directa en nube`;
+  }
   $("kpi-sucursales").textContent = `${activas} / ${state.sucursales.length}`;
 
   const ranking = Object.values(stats).sort((a, b) => b.ventas - a.ventas);
@@ -691,29 +714,182 @@ function renderResumenDetalle() {
   }
 }
 
-function renderInventario() {
-  const q = $("inp-busq-inv").value.trim().toLowerCase();
-  const f = $("sel-filtro-inv").value;
-  const rows = state.inventario.filter((it) => {
-    const ex = Number(it.existencia || 0);
-    const smin = Math.max(1, Number(it.stock_minimo || 5));
-    if (f === "BAJO" && (it.es_servicio || ex > smin)) return false;
-    if (f === "AGOTADO" && (it.es_servicio || ex > 0)) return false;
-    if (q) {
-      const hay = `${it.codigo_barras || ""} ${it.clave_alterna || ""} ${it.nombre || ""} ${it.localizacion || ""} ${it.categoria || ""}`.toLowerCase();
-      if (!hay.includes(q)) return false;
+function sanitizePostgrestToken(tok) {
+  return String(tok || "")
+    .replace(/[,()*"'%\\]/g, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
+function buildInvSearchQueryParam(rawQuery) {
+  const tokens = String(rawQuery || "")
+    .trim()
+    .split(/\s+/)
+    .map(sanitizePostgrestToken)
+    .filter(Boolean)
+    .slice(0, 5);
+  if (!tokens.length) return "";
+  const buildOrExpr = (t) => {
+    const enc = encodeURIComponent(t);
+    return `codigo_barras.ilike.*${enc}*,clave_alterna.ilike.*${enc}*,nombre.ilike.*${enc}*,localizacion.ilike.*${enc}*,categoria.ilike.*${enc}*`;
+  };
+  if (tokens.length === 1) {
+    return `&or=(${buildOrExpr(tokens[0])})`;
+  }
+  const andParts = tokens.map((t) => `or(${buildOrExpr(t)})`).join(",");
+  return `&and=(${andParts})`;
+}
+
+async function fetchInventarioKpiSummary() {
+  const sid = Number(state.selectedSucursalId || 0);
+  const sucFilter = sid > 0 ? `&sucursal_id=eq.${sid}` : "";
+  try {
+    const rpc = await window.sivenClient.callAdminRpc("siven_pwa_resumen_inventario", { p_sucursal_id: sid });
+    if (rpc && rpc.ok && rpc.data) {
+      state.invSummaryRpc = rpc.data;
+      state.invTotalCatalogCount = Number(rpc.data.total_skus || 0);
+      state.invAgotadosCount = Number(rpc.data.agotados || 0);
+      return;
     }
-    return true;
-  });
+  } catch (_e) {}
+
+  state.invSummaryRpc = null;
+  try {
+    const [totRes, agRes] = await Promise.all([
+      window.sivenClient.selectWithCount("inventario_sucursales", `select=id&eliminado=eq.false&limit=1${sucFilter}`),
+      window.sivenClient.selectWithCount("inventario_sucursales", `select=id&eliminado=eq.false&es_servicio=eq.false&existencia=lte.0&limit=1${sucFilter}`)
+    ]);
+    if (totRes.total !== null) state.invTotalCatalogCount = totRes.total;
+    if (agRes.total !== null) state.invAgotadosCount = agRes.total;
+  } catch (_e) {}
+}
+
+async function fetchInventarioCloud(page = 0, opts = {}) {
+  const reqId = ++state.invReqSeq;
+  const targetPage = Math.max(0, Number(page || 0));
+  const qRaw = ($("inp-busq-inv") ? $("inp-busq-inv").value : "").trim();
+  const filtro = $("sel-filtro-inv") ? $("sel-filtro-inv").value : "TODOS";
+  const sid = Number(state.selectedSucursalId || 0);
+  const sucFilter = sid > 0 ? `&sucursal_id=eq.${sid}` : "";
+  const searchParam = buildInvSearchQueryParam(qRaw);
+
+  const stTxt = $("inv-status-text");
+  if (stTxt && !opts.silent) {
+    stTxt.textContent = qRaw
+      ? `⏳ Buscando "${qRaw}" en Supabase...`
+      : "⏳ Cargando 20 productos desde Supabase...";
+  }
+
+  try {
+    let rows = [];
+    let total = null;
+    const offset = targetPage * INV_PAGE_SIZE;
+
+    if (filtro === "BAJO") {
+      // Ordenar por menor existencia para traer rápidamente artículos bajo stock mínimo sin descargar el catálogo completo
+      const query = `select=${INV_COLS_SELECT}&eliminado=eq.false&es_servicio=eq.false&order=existencia.asc,nombre.asc&limit=80&offset=${offset}${sucFilter}${searchParam}`;
+      const res = await window.sivenClient.selectWithCount("inventario_sucursales", query);
+      if (reqId !== state.invReqSeq) return;
+      const filtered = res.rows.filter((it) => Number(it.existencia || 0) <= Math.max(1, Number(it.stock_minimo || 5)));
+      rows = filtered.slice(0, INV_PAGE_SIZE);
+      total = null;
+    } else {
+      const filtroParam = filtro === "AGOTADO" ? "&es_servicio=eq.false&existencia=lte.0" : "";
+      const query = `select=${INV_COLS_SELECT}&eliminado=eq.false${filtroParam}${sucFilter}${searchParam}&order=nombre.asc&limit=${INV_PAGE_SIZE}&offset=${offset}`;
+      const res = await window.sivenClient.selectWithCount("inventario_sucursales", query);
+      if (reqId !== state.invReqSeq) return;
+      rows = res.rows.slice(0, INV_PAGE_SIZE);
+      total = res.total;
+      if (!qRaw && filtro === "TODOS" && total !== null) {
+        state.invTotalCatalogCount = total;
+      }
+    }
+
+    state.invPage = targetPage;
+    state.invPageRows = rows;
+    state.invTotalRows = total;
+    state.inventario = rows;
+    renderInventario();
+  } catch (err) {
+    if (reqId !== state.invReqSeq) return;
+    if (stTxt) stTxt.textContent = `⚠ Error al consultar inventario: ${err.message}`;
+    toast(`⚠ Error al buscar en Supabase: ${err.message}`);
+  }
+}
+
+function scheduleInventarioCloudSearch() {
+  clearTimeout(state.invSearchTimer);
+  state.invSearchTimer = setTimeout(() => {
+    fetchInventarioCloud(0);
+  }, 350);
+}
+
+function findLoadedProductById(id) {
+  const numId = Number(id);
+  return (
+    (state.invPageRows || []).find((x) => Number(x.id) === numId) ||
+    (state.inventario || []).find((x) => Number(x.id) === numId) ||
+    null
+  );
+}
+
+function renderInventario() {
+  const qRaw = ($("inp-busq-inv") ? $("inp-busq-inv").value : "").trim();
+  const filtro = $("sel-filtro-inv") ? $("sel-filtro-inv").value : "TODOS";
+  const rows = (state.invPageRows || []).slice(0, INV_PAGE_SIZE);
+  const total = state.invTotalRows;
+  const page = state.invPage || 0;
+  const startIdx = rows.length ? page * INV_PAGE_SIZE + 1 : 0;
+  const endIdx = page * INV_PAGE_SIZE + rows.length;
+
+  const stTxt = $("inv-status-text");
+  const btnClear = $("btn-inv-clear-search");
+  if (btnClear) btnClear.classList.toggle("hidden", !qRaw && filtro === "TODOS");
+
+  if (stTxt) {
+    if (qRaw) {
+      const totLabel = total !== null ? ` de ${total.toLocaleString("es-MX")} coincidencia(s)` : "";
+      stTxt.textContent = rows.length
+        ? `🔍 Búsqueda en nube "${qRaw}": mostrando ${startIdx}–${endIdx}${totLabel}`
+        : `🔍 Sin coincidencias en Supabase para "${qRaw}"`;
+    } else if (filtro === "BAJO") {
+      stTxt.textContent = `⚠ Mostrando hasta ${INV_PAGE_SIZE} artículos con stock bajo (consulta ligera en nube)`;
+    } else if (filtro === "AGOTADO") {
+      const totLabel = total !== null ? ` de ${total.toLocaleString("es-MX")}` : "";
+      stTxt.textContent = `🔴 Agotados en nube: mostrando ${startIdx}–${endIdx}${totLabel}`;
+    } else {
+      const totLabel = total !== null ? ` de ${total.toLocaleString("es-MX")}` : "";
+      stTxt.textContent = rows.length
+        ? `📦 Mostrando ${startIdx}–${endIdx}${totLabel} productos (20 por vista · busca cualquiera arriba)`
+        : "📦 Sin productos registrados en esta sucursal.";
+    }
+  }
+
+  const btnPrev = $("btn-inv-prev");
+  const btnNext = $("btn-inv-next");
+  const pagerInfo = $("inv-pager-info");
+  const totalPages = total !== null ? Math.max(1, Math.ceil(total / INV_PAGE_SIZE)) : null;
+  if (btnPrev) btnPrev.disabled = page <= 0;
+  if (btnNext) {
+    btnNext.disabled = total !== null ? endIdx >= total : rows.length < INV_PAGE_SIZE;
+  }
+  if (pagerInfo) {
+    pagerInfo.textContent = totalPages !== null
+      ? `Página ${page + 1} de ${totalPages.toLocaleString("es-MX")}`
+      : `Página ${page + 1}`;
+  }
 
   const tbody = $("tbody-inv");
   if (!rows.length) {
-    tbody.innerHTML = `<tr><td colspan="8" class="empty-state">No se encontraron productos con ese filtro.</td></tr>`;
+    tbody.innerHTML = `<tr><td colspan="8" class="empty-state">${
+      qRaw
+        ? `No se encontró ningún producto para "<b>${esc(qRaw)}</b>" en Supabase.`
+        : "No se encontraron productos con ese filtro."
+    }</td></tr>`;
     return;
   }
 
   tbody.innerHTML = rows
-    .slice(0, 200)
     .map((it) => {
       const ex = Number(it.existencia || 0);
       const smin = Math.max(1, Number(it.stock_minimo || 5));
@@ -1135,7 +1311,7 @@ function renderConteosAdmin() {
   });
 }
 
-function openConteoDetailModal(rowId) {
+async function openConteoDetailModal(rowId) {
   const row = state.conteos.find((x) => Number(x.id) === rowId);
   if (!row) return;
   const d = safeJsonParse(row.datos_json, {});
@@ -1150,11 +1326,26 @@ function openConteoDetailModal(rowId) {
 
   const det = Array.isArray(d.detalle) ? d.detalle : [];
   const tbodyCd = $("tbody-cd-det");
-  const invSetSuc = new Set(
-    (state.inventario || [])
-      .filter((x) => Number(x.sucursal_id) === Number(row.sucursal_id))
-      .map((x) => String(x.codigo_barras || "").trim().toLowerCase())
+  const invSetSuc = new Set();
+  const codsNoReg = Array.from(
+    new Set(
+      det
+        .filter((x) => x.estatus === "NO_EN_CATALOGO" && x.codigo)
+        .map((x) => String(x.codigo).trim())
+    )
   );
+  if (codsNoReg.length > 0) {
+    try {
+      const chunk = codsNoReg.slice(0, 50).map((c) => `"${c.split('"').join('')}"`).join(",");
+      const found = await safeSelect(
+        "inventario_sucursales",
+        `select=codigo_barras&sucursal_id=eq.${Number(row.sucursal_id)}&eliminado=eq.false&codigo_barras=in.(${encodeURIComponent(chunk)})`
+      );
+      for (const f of found) {
+        if (f.codigo_barras) invSetSuc.add(String(f.codigo_barras).trim().toLowerCase());
+      }
+    } catch (_e) {}
+  }
   tbodyCd.innerHTML = det.length
     ? det
         .map((it, idx) => {
@@ -1302,7 +1493,7 @@ function renderFarmacia() {
   const q = $("inp-busq-farm").value.trim().toLowerCase();
   const thead = $("thead-farm");
   const tbody = $("tbody-farm");
-  const itemsFarm = state.inventario.filter((it) => sucursalGiro(it.sucursal_id) === "Farmacia");
+  const itemsFarm = (state.farmaciaInvCache.length ? state.farmaciaInvCache : state.invPageRows).filter((it) => sucursalGiro(it.sucursal_id) === "Farmacia");
 
   if (vista === "vigencias") {
     thead.innerHTML = `<tr><th>Sucursal</th><th>Estante</th><th>Medicamento</th><th>Lote</th><th>Caducidad</th><th class="num">Días</th><th>Estatus</th></tr>`;
@@ -1352,7 +1543,7 @@ function renderAbarrotes() {
   const q = $("inp-busq-ab").value.trim().toLowerCase();
   const thead = $("thead-ab");
   const tbody = $("tbody-ab");
-  const itemsAb = state.inventario.filter((it) => state.selectedSucursalId > 0 || GIROS_ABARROTES.has(sucursalGiro(it.sucursal_id)));
+  const itemsAb = (state.abarrotesInvCache.length ? state.abarrotesInvCache : state.invPageRows).filter((it) => state.selectedSucursalId > 0 || GIROS_ABARROTES.has(sucursalGiro(it.sucursal_id)));
 
   if (vista === "bajo") {
     thead.innerHTML = `<tr><th>Sucursal</th><th>Producto</th><th>Pasillo / Anaquel</th><th class="num">Stock</th><th class="num">Mín.</th><th class="num">Venta</th></tr>`;
@@ -1586,7 +1777,7 @@ function openNewProductModal(prefill = null) {
 }
 
 function openEditProductModal(id) {
-  const it = state.inventario.find((x) => Number(x.id) === id);
+  const it = findLoadedProductById(id);
   if (!it) return;
   $("ep-mode").value = "edit";
   $("ep-id").value = String(it.id);
@@ -1616,7 +1807,7 @@ function openEditProductModal(id) {
 }
 
 function openDuplicateProductModal(id) {
-  const it = state.inventario.find((x) => Number(x.id) === id);
+  const it = findLoadedProductById(id);
   if (!it) return;
   $("ep-mode").value = "duplicate";
   $("ep-id").value = "";
@@ -1648,7 +1839,7 @@ function openDuplicateProductModal(id) {
 }
 
 async function deleteProductById(id) {
-  const it = state.inventario.find((x) => Number(x.id) === id);
+  const it = findLoadedProductById(id);
   if (!it) return;
   const ok = window.confirm(
     `¿Eliminar el producto "${it.nombre}" (Código: ${it.codigo_barras}) de ${sucursalName(it.sucursal_id)}?
@@ -1664,7 +1855,8 @@ async function deleteProductById(id) {
       ultima_actualizacion: nowISOFull()
     });
     toast(`🗑 Producto "${it.nombre}" eliminado en Supabase (bajará a caja automáticamente).`);
-    await refreshAllData();
+    await Promise.all([fetchInventarioCloud(state.invPage), fetchInventarioKpiSummary()]);
+    renderKpisAndRanking();
     if (state.activeTab === "conteos") fetchActiveCountOnly(false);
   } catch (err) {
     toast(`⚠ Error al eliminar: ${err.message}`);
@@ -1785,7 +1977,8 @@ async function saveEditProduct(e) {
       toast("✅ Producto actualizado en la nube (bajará a caja automáticamente).");
     }
 
-    await refreshAllData();
+    await Promise.all([fetchInventarioCloud(state.invPage), fetchInventarioKpiSummary()]);
+    renderKpisAndRanking();
     if (mode === "from_conteo" || state.activeTab === "conteos") {
       await fetchActiveCountOnly(false);
     }
@@ -2010,7 +2203,7 @@ async function openBarcodeScanner(target = "inv_search") {
               $("ep-nombre").focus();
             } else {
               $("inp-busq-inv").value = raw;
-              renderInventario();
+              fetchInventarioCloud(0);
             }
             toast(`📷 Código leído: ${raw}`);
             return;
@@ -2064,6 +2257,27 @@ function exportActiveTabCsv() {
 }
 
 // ==================== NAVEGACIÓN Y EVENTOS ====================
+async function fetchOnDemandGiroInv(tabName) {
+  const sid = Number(state.selectedSucursalId || 0);
+  const sucFilter = sid > 0 ? `&sucursal_id=eq.${sid}` : "";
+  if (tabName === "farmacia") {
+    const [ctrl, cads] = await Promise.all([
+      safeSelect("inventario_sucursales", `select=${INV_COLS_SELECT}&eliminado=eq.false&requiere_receta=eq.true&order=nombre.asc&limit=100${sucFilter}`),
+      safeSelect("inventario_sucursales", `select=${INV_COLS_SELECT}&eliminado=eq.false&datos_extendidos=ilike.*caducidad*&order=nombre.asc&limit=100${sucFilter}`)
+    ]);
+    const merged = new Map();
+    for (const r of [...ctrl, ...cads]) merged.set(r.id, r);
+    state.farmaciaInvCache = Array.from(merged.values());
+    renderFarmacia();
+  } else if (tabName === "abarrotes") {
+    state.abarrotesInvCache = await safeSelect(
+      "inventario_sucursales",
+      `select=${INV_COLS_SELECT}&eliminado=eq.false&es_servicio=eq.false&order=existencia.asc&limit=60${sucFilter}`
+    );
+    renderAbarrotes();
+  }
+}
+
 function switchTab(tabName) {
   state.activeTab = tabName;
   document.querySelectorAll(".tab-panel").forEach((p) => p.classList.add("hidden"));
@@ -2072,6 +2286,10 @@ function switchTab(tabName) {
 
   document.querySelectorAll(".tab-chip").forEach((c) => c.classList.toggle("active", c.dataset.tab === tabName));
   document.querySelectorAll(".bnav-btn").forEach((b) => b.classList.toggle("active", b.dataset.tab === tabName));
+
+  if (tabName === "farmacia" || tabName === "abarrotes") {
+    fetchOnDemandGiroInv(tabName);
+  }
 }
 
 function setPeriodDays(days, triggerFetch = true) {
@@ -2244,8 +2462,30 @@ function bindEvents() {
   });
 
   $("sel-resumen-detalle").addEventListener("change", renderResumenDetalle);
-  $("inp-busq-inv").addEventListener("input", renderInventario);
-  $("sel-filtro-inv").addEventListener("change", renderInventario);
+  $("inp-busq-inv").addEventListener("input", scheduleInventarioCloudSearch);
+  $("inp-busq-inv").addEventListener("keydown", (e) => {
+    if (e.key === "Enter") {
+      e.preventDefault();
+      clearTimeout(state.invSearchTimer);
+      fetchInventarioCloud(0);
+    }
+  });
+  $("btn-inv-buscar").addEventListener("click", () => {
+    clearTimeout(state.invSearchTimer);
+    fetchInventarioCloud(0);
+  });
+  $("btn-inv-clear-search").addEventListener("click", () => {
+    $("inp-busq-inv").value = "";
+    $("sel-filtro-inv").value = "TODOS";
+    fetchInventarioCloud(0);
+  });
+  $("sel-filtro-inv").addEventListener("change", () => fetchInventarioCloud(0));
+  $("btn-inv-prev").addEventListener("click", () => {
+    if (state.invPage > 0) fetchInventarioCloud(state.invPage - 1);
+  });
+  $("btn-inv-next").addEventListener("click", () => {
+    fetchInventarioCloud(state.invPage + 1);
+  });
   $("sel-farm-vista").addEventListener("change", renderFarmacia);
   $("inp-busq-farm").addEventListener("input", renderFarmacia);
   $("sel-ab-vista").addEventListener("change", renderAbarrotes);

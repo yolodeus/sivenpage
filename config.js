@@ -643,6 +643,58 @@ class SivenSupabaseClient {
     return this.request(`${table}?${query}`, { method: "GET" });
   }
 
+  async selectWithCount(table, query = "select=*", retried = false) {
+    const res = await fetch(`${this.url}/rest/v1/${table}?${query}`, {
+      method: "GET",
+      headers: this.getHeaders({ Prefer: "count=exact" }, false)
+    });
+
+    if (res.status === 401 && !retried && this.sessionType === "admin" && this.authMode === "auth" && this.refreshToken) {
+      const ok = await this.refreshSessionIfNeeded();
+      if (ok) return this.selectWithCount(table, query, true);
+    }
+
+    if (!res.ok) {
+      let msg = `Error HTTP ${res.status}`;
+      try {
+        const err = await res.json();
+        msg = err.message || err.hint || err.details || msg;
+      } catch (_e) {}
+      throw new Error(msg);
+    }
+
+    let total = null;
+    const cr = res.headers.get("Content-Range") || res.headers.get("content-range") || "";
+    const m = cr.match(/\/(\d+)$/);
+    if (m) total = Number(m[1]);
+
+    const text = await res.text();
+    const rows = text ? JSON.parse(text) : [];
+    return { rows: Array.isArray(rows) ? rows : [], total };
+  }
+
+  async callAdminRpc(fnName, body = {}, retried = false) {
+    const res = await fetch(`${this.url}/rest/v1/rpc/${fnName}`, {
+      method: "POST",
+      headers: this.getHeaders({}, false),
+      body: JSON.stringify(body || {})
+    });
+
+    if (res.status === 401 && !retried && this.sessionType === "admin" && this.authMode === "auth" && this.refreshToken) {
+      const ok = await this.refreshSessionIfNeeded();
+      if (ok) return this.callAdminRpc(fnName, body, true);
+    }
+
+    if (res.status === 404) return { ok: false, notFound: true, data: null };
+    if (!res.ok) {
+      const err = await res.json().catch(() => ({}));
+      if (err && err.code === "PGRST202") return { ok: false, notFound: true, data: null };
+      return { ok: false, notFound: false, data: null, error: (err && err.message) || `Error HTTP ${res.status}` };
+    }
+    const text = await res.text();
+    return { ok: true, notFound: false, data: text ? JSON.parse(text) : null };
+  }
+
   insert(table, payload) {
     return this.request(table, {
       method: "POST",

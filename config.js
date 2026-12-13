@@ -30,6 +30,7 @@ class SivenSupabaseClient {
     this.url = "";
     this.anonKey = "";
     this.businessName = "";
+    this.savedBranchName = "";
     this.sessionType = ""; // "admin" | "empleado" | ""
     this.authMode = "auth"; // "auth" | "anon" (para admin)
     this.accessToken = "";
@@ -50,6 +51,7 @@ class SivenSupabaseClient {
         this.url = (d.url || "").trim().replace(/\/+$/, "");
         this.anonKey = (d.anonKey || "").trim();
         this.businessName = (d.businessName || "").trim();
+        this.savedBranchName = (d.savedBranchName || "").trim();
         this.sessionType = d.sessionType || "";
         this.authMode = d.authMode || "auth";
         this.accessToken = d.accessToken || "";
@@ -77,6 +79,7 @@ class SivenSupabaseClient {
         url: this.url,
         anonKey: this.anonKey,
         businessName: this.businessName,
+        savedBranchName: this.savedBranchName,
         sessionType: this.sessionType,
         authMode: this.authMode,
         accessToken: this.accessToken,
@@ -127,6 +130,7 @@ class SivenSupabaseClient {
       this.accessToken = "";
       this.refreshToken = "";
       this.userEmail = "";
+      this.savedBranchName = "";
       this.savedAdminEmail = "";
       this.savedEmpUser = "";
       this.empSession = null;
@@ -139,6 +143,7 @@ class SivenSupabaseClient {
     this.url = (window.SIVEN_PWA_DEFAULTS.supabaseUrl || "").trim().replace(/\/+$/, "");
     this.anonKey = (window.SIVEN_PWA_DEFAULTS.supabaseAnonKey || "").trim();
     this.businessName = "";
+    this.savedBranchName = "";
     this.sessionType = "";
     this.accessToken = "";
     this.refreshToken = "";
@@ -181,7 +186,7 @@ class SivenSupabaseClient {
     }
     return {
       activated: true,
-      businessName: decoded.n || this.getServerHostLabel(),
+      businessName: decoded.n || "Sucursal SIVEN",
       url: decoded.u,
       role: decoded.r || ""
     };
@@ -301,6 +306,10 @@ class SivenSupabaseClient {
           viaRpc: true
         };
         this.savedEmpUser = String(data.usuario || usr).trim();
+        if (this.empSession.sucursal_nombre) {
+          this.savedBranchName = String(this.empSession.sucursal_nombre).trim();
+          if (!this.businessName) this.businessName = this.savedBranchName;
+        }
         this.lastRole = "empleado";
         this.saveToStorage();
         return this.empSession;
@@ -349,6 +358,10 @@ class SivenSupabaseClient {
       viaRpc: false
     };
     this.savedEmpUser = String(match.usuario || usr).trim();
+    if (this.empSession.sucursal_nombre) {
+      this.savedBranchName = String(this.empSession.sucursal_nombre).trim();
+      if (!this.businessName) this.businessName = this.savedBranchName;
+    }
     this.lastRole = "empleado";
     this.saveToStorage();
     return this.empSession;

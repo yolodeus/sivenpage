@@ -215,9 +215,18 @@ function updateLinkedBusinessUI() {
   const linked = window.sivenClient.hasServerLinked();
   const box = $("linked-business-box");
   if (linked) {
-    const nom = window.sivenClient.businessName || "Negocio SIVEN Vinculado";
-    $("linked-business-name").textContent = `🏢 ${nom}`;
-    $("linked-business-host").textContent = window.sivenClient.getServerHostLabel();
+    const biz = (window.sivenClient.businessName || "").trim();
+    const suc = (window.sivenClient.savedBranchName || "").trim();
+    const isEmp = state.loginRole === "empleado";
+    const titulo = isEmp ? (suc || biz || "Sucursal SIVEN") : (biz || suc || "Sucursal SIVEN");
+    let subtitulo = "🟢 Sucursal conectada";
+    if (isEmp && biz && suc && biz.toLowerCase() !== suc.toLowerCase()) {
+      subtitulo = `🟢 Conectado · ${biz}`;
+    } else if (!isEmp && suc && biz && biz.toLowerCase() !== suc.toLowerCase()) {
+      subtitulo = `🟢 Sucursal conectada: ${suc}`;
+    }
+    $("linked-business-name").textContent = `🏢 ${titulo}`;
+    $("linked-business-host").textContent = subtitulo;
     box.classList.remove("hidden");
   } else {
     box.classList.add("hidden");
@@ -383,6 +392,24 @@ async function refreshAllData() {
     ]);
 
     state.sucursales = Array.isArray(sucs) ? sucs : [];
+    if (state.sucursales.length) {
+      const sucSelObj = sid > 0 ? state.sucursales.find((s) => Number(s.id) === sid) : null;
+      const sucNombre = sucSelObj
+        ? String(sucSelObj.nombre || "").trim()
+        : state.sucursales.length === 1
+          ? String(state.sucursales[0].nombre || "").trim()
+          : `${state.sucursales[0].nombre} (+${state.sucursales.length - 1})`;
+      let changedMeta = false;
+      if (sucNombre && window.sivenClient.savedBranchName !== sucNombre) {
+        window.sivenClient.savedBranchName = sucNombre;
+        changedMeta = true;
+      }
+      if (!window.sivenClient.businessName && state.sucursales[0] && state.sucursales[0].nombre) {
+        window.sivenClient.businessName = String(state.sucursales[0].nombre).trim();
+        changedMeta = true;
+      }
+      if (changedMeta) window.sivenClient.saveToStorage();
+    }
     state.ventas = ventas;
     state.cortes = cortes;
     state.inventario = inv;
@@ -2082,7 +2109,7 @@ function refreshAdminQrPreview() {
   const actUrl = window.SivenQR.buildActivationUrl(basePwaUrl, url, key, nom, qrRole);
   $("qr-inp-link").value = actUrl;
   const tipoTxt = qrRole === "empleado" ? "Perfil Empleado (Conteo)" : "General (Dueño y Empleados)";
-  $("qr-host-caption").textContent = `${tipoTxt} · ${window.sivenClient.getServerHostLabel()}`;
+  $("qr-host-caption").textContent = `${tipoTxt} · 🏢 ${nom}`;
   try {
     window.SivenQR.drawToCanvas($("qr-canvas-admin"), actUrl, { sizePx: 290, quiet: 4 });
   } catch (err) {

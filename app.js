@@ -761,6 +761,7 @@ function mergeProviderIntoDatosExt(datosExtRaw, proveedorTxt, precioCompra = 0) 
     ext.proveedores = filtrados;
     ext.proveedor = prov;
   } else {
+    ext.proveedores = [];
     ext.proveedor = "";
   }
   return JSON.stringify(ext);
@@ -2153,9 +2154,16 @@ async function saveMassPrice(e) {
       `codigo_barras=eq.${encodeURIComponent(codigo)}&eliminado=eq.false`,
       payload
     );
+    const updatedCnt = Array.isArray(res) ? res.length : 0;
+    if (updatedCnt === 0) {
+      toast(`⚠ No se encontró ningún producto activo con el código "${codigo}".`);
+      return;
+    }
     $("modal-mass-price").classList.add("hidden");
-    toast(`✅ Precio actualizado en ${(res || []).length} sucursal(es).`);
-    refreshAllData();
+    toast(`✅ Precio actualizado en ${updatedCnt} sucursal(es).`);
+    state.invBajoCache = null;
+    await Promise.all([fetchInventarioCloud(state.invPage), fetchInventarioKpiSummary()]);
+    renderKpisAndRanking();
   } catch (err) {
     toast(`⚠ Error: ${err.message}`);
   }

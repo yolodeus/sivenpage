@@ -68,7 +68,11 @@ const state = {
   deferredInstallPrompt: null,
   scannerStream: null,
   scannerLoopId: null,
+  scannerHtml5Qr: null,
+  scannerBusy: false,
   scannerTarget: "inv_search",
+  rebalanceoRows: [],
+  invBajoCache: null,
   activeWaChat: null
 };
 
@@ -746,10 +750,12 @@ function mergeProviderIntoDatosExt(datosExtRaw, proveedorTxt, precioCompra = 0) 
     const pc = Number(precioCompra || 0);
     const filtrados = prevProvs.filter((x) => String(x.proveedor || "").trim().toUpperCase() !== prov);
     const existente = prevProvs.find((x) => String(x.proveedor || "").trim().toUpperCase() === prov);
+    const precioFinal = pc > 0 ? pc : (existente ? Number(existente.precio || existente.ultimo_precio || 0) : 0);
     filtrados.push({
       proveedor: prov,
       clave_prov: existente ? String(existente.clave_prov || "") : "",
-      precio: pc > 0 ? pc : (existente ? Number(existente.precio || 0) : 0),
+      precio: precioFinal,
+      ultimo_precio: precioFinal,
       fecha: fechaStr
     });
     ext.proveedores = filtrados;
@@ -839,13 +845,31 @@ async function fetchInventarioCloud(page = 0, opts = {}) {
     const offset = targetPage * INV_PAGE_SIZE;
 
     if (filtro === "BAJO") {
-      // Ordenar por menor existencia para traer rápidamente artículos bajo stock mínimo sin descargar el catálogo completo
-      const query = `select=${INV_COLS_SELECT}&eliminado=eq.false&es_servicio=eq.false&order=existencia.asc,nombre.asc&limit=80&offset=${offset}${sucFilter}${searchParam}`;
-      const res = await window.sivenClient.selectWithCount("inventario_sucursales", query);
+      // 1. Intentar RPC en PostgreSQL para conteo y paginación exacta de stock bajo (existencia <= stock_minimo)
+      const rpcBajo = await window.sivenClient.callAdminRpc("siven_pwa_inventario_bajo", {
+        p_sucursal_id: sid,
+        p_query: qRaw,
+        p_limit: INV_PAGE_SIZE,
+        p_offset: offset
+      });
       if (reqId !== state.invReqSeq) return;
-      const filtered = res.rows.filter((it) => Number(it.existencia || 0) <= Math.max(1, Number(it.stock_minimo || 5)));
-      rows = filtered.slice(0, INV_PAGE_SIZE);
-      total = null;
+      if (rpcBajo && rpcBajo.ok && rpcBajo.data && Array.isArray(rpcBajo.data.rows)) {
+        rows = rpcBajo.data.rows;
+        total = Number(rpcBajo.data.total || 0);
+      } else {
+        // 2. Respaldo limpio sin RPC: cachear los candidatos de menor existencia y paginar con exactitud sin omitir ni repetir
+        const cacheKey = `${sid}|${qRaw.toLowerCase()}`;
+        if (!state.invBajoCache || state.invBajoCache.key !== cacheKey || targetPage === 0) {
+          const query = `select=${INV_COLS_SELECT}&eliminado=eq.false&es_servicio=eq.false&order=existencia.asc,nombre.asc&limit=400${sucFilter}${searchParam}`;
+          const res = await window.sivenClient.selectWithCount("inventario_sucursales", query);
+          if (reqId !== state.invReqSeq) return;
+          const allLow = res.rows.filter((it) => Number(it.existencia || 0) <= Math.max(1, Number(it.stock_minimo || 5)));
+          state.invBajoCache = { key: cacheKey, rows: allLow };
+        }
+        const allLow = state.invBajoCache.rows || [];
+        total = allLow.length;
+        rows = allLow.slice(offset, offset + INV_PAGE_SIZE);
+      }
     } else {
       const filtroParam = filtro === "AGOTADO" ? "&es_servicio=eq.false&existencia=lte.0" : "";
       const query = `select=${INV_COLS_SELECT}&eliminado=eq.false${filtroParam}${sucFilter}${searchParam}&order=nombre.asc&limit=${INV_PAGE_SIZE}&offset=${offset}`;
@@ -1687,35 +1711,91 @@ function renderEquipo() {
   });
 }
 
-function renderTraspasosYRebalanceo() {
-  // Calcular sugerencias automáticas de rebalanceo por código entre sucursales
-  const porCodigo = {};
-  for (const it of state.inventario) {
-    if (it.es_servicio || !it.codigo_barras) continue;
-    if (!porCodigo[it.codigo_barras]) porCodigo[it.codigo_barras] = [];
-    porCodigo[it.codigo_barras].push(it);
+async function fetchRebalanceoCloud() {
+  if (!state.sucursales || state.sucursales.length < 2) {
+    state.rebalanceoRows = [];
+    renderTraspasosYRebalanceo();
+    return;
   }
-  const sugerencias = [];
-  for (const [cod, arr] of Object.entries(porCodigo)) {
-    if (arr.length < 2) continue;
-    const sobrantes = arr.filter((x) => Number(x.existencia || 0) >= Math.max(10, Number(x.stock_minimo || 5) * 3));
-    const faltantes = arr.filter((x) => Number(x.existencia || 0) <= Math.max(1, Number(x.stock_minimo || 5)));
-    if (sobrantes.length && faltantes.length) {
-      const orig = sobrantes.sort((a, b) => Number(b.existencia) - Number(a.existencia))[0];
-      const dest = faltantes.sort((a, b) => Number(a.existencia) - Number(b.existencia))[0];
-      if (orig.sucursal_id !== dest.sucursal_id) {
-        const cant = Math.max(1, Math.floor((Number(orig.existencia) - Number(dest.existencia)) / 3));
-        sugerencias.push({ cod, nombre: orig.nombre, orig, dest, cant });
+  try {
+    // 1. Intentar RPC ligero en PostgreSQL que analiza todo el catálogo en servidor (< 5 KB)
+    const rpc = await window.sivenClient.callAdminRpc("siven_pwa_sugerencias_rebalanceo", {});
+    if (rpc && rpc.ok && Array.isArray(rpc.data)) {
+      state.rebalanceoRows = rpc.data.map((s) => ({
+        cod: s.codigo_barras,
+        nombre: s.nombre,
+        orig_sucursal_id: Number(s.orig_sucursal_id),
+        orig_existencia: Number(s.orig_existencia || 0),
+        dest_sucursal_id: Number(s.dest_sucursal_id),
+        dest_existencia: Number(s.dest_existencia || 0),
+        cant: Number(s.sugerido || 1)
+      }));
+      renderTraspasosYRebalanceo();
+      return;
+    }
+
+    // 2. Respaldo ligero sin RPC: consultar solo códigos con stock bajo y buscarlos en otras sucursales
+    const lowRows = await safeSelect(
+      "inventario_sucursales",
+      "select=sucursal_id,codigo_barras,nombre,existencia,stock_minimo&eliminado=eq.false&es_servicio=eq.false&existencia=lte.5&order=existencia.asc&limit=120"
+    );
+    const cods = Array.from(new Set(lowRows.map((x) => String(x.codigo_barras || "").trim()).filter(Boolean))).slice(0, 80);
+    if (!cods.length) {
+      state.rebalanceoRows = [];
+      renderTraspasosYRebalanceo();
+      return;
+    }
+    const allMatch = [];
+    for (let i = 0; i < cods.length; i += 40) {
+      const chunk = cods.slice(i, i + 40).map((c) => `"${c.split('"').join("")}"`).join(",");
+      const batch = await safeSelect(
+        "inventario_sucursales",
+        `select=sucursal_id,codigo_barras,nombre,existencia,stock_minimo&eliminado=eq.false&es_servicio=eq.false&codigo_barras=in.(${encodeURIComponent(chunk)})`
+      );
+      allMatch.push(...batch);
+    }
+    const porCodigo = {};
+    for (const it of allMatch) {
+      const c = String(it.codigo_barras || "").trim();
+      if (!c) continue;
+      if (!porCodigo[c]) porCodigo[c] = [];
+      porCodigo[c].push(it);
+    }
+    const sugerencias = [];
+    for (const [cod, arr] of Object.entries(porCodigo)) {
+      if (arr.length < 2) continue;
+      const sobrantes = arr.filter((x) => Number(x.existencia || 0) >= Math.max(10, Number(x.stock_minimo || 5) * 3));
+      const faltantes = arr.filter((x) => Number(x.existencia || 0) <= Math.max(1, Number(x.stock_minimo || 5)));
+      if (sobrantes.length && faltantes.length) {
+        const orig = sobrantes.sort((a, b) => Number(b.existencia) - Number(a.existencia))[0];
+        const dest = faltantes.sort((a, b) => Number(a.existencia) - Number(b.existencia))[0];
+        if (Number(orig.sucursal_id) !== Number(dest.sucursal_id)) {
+          const cant = Math.max(1, Math.floor((Number(orig.existencia) - Number(dest.existencia)) / 3));
+          sugerencias.push({
+            cod,
+            nombre: orig.nombre,
+            orig_sucursal_id: Number(orig.sucursal_id),
+            orig_existencia: Number(orig.existencia || 0),
+            dest_sucursal_id: Number(dest.sucursal_id),
+            dest_existencia: Number(dest.existencia || 0),
+            cant
+          });
+        }
       }
     }
-  }
+    state.rebalanceoRows = sugerencias.slice(0, 40);
+    renderTraspasosYRebalanceo();
+  } catch (_e) {}
+}
 
+function renderTraspasosYRebalanceo() {
+  const sugerencias = state.rebalanceoRows || [];
   $("tbody-reb").innerHTML = sugerencias.length
     ? sugerencias.slice(0, 40).map((s) => `<tr>
         <td><code>${esc(s.cod)}</code></td>
         <td><b>${esc(s.nombre)}</b></td>
-        <td>${esc(sucursalName(s.orig.sucursal_id))} (${Number(s.orig.existencia)})</td>
-        <td>${esc(sucursalName(s.dest.sucursal_id))} (<span style="color:#dc2626;font-weight:700;">${Number(s.dest.existencia)}</span>)</td>
+        <td>${esc(sucursalName(s.orig_sucursal_id))} (${Number(s.orig_existencia)})</td>
+        <td>${esc(sucursalName(s.dest_sucursal_id))} (<span style="color:#dc2626;font-weight:700;">${Number(s.dest_existencia)}</span>)</td>
         <td class="num"><span class="badge badge-ok">${s.cant} pzas</span></td>
       </tr>`).join("")
     : `<tr><td colspan="5" class="empty-state">No hay desbalances de inventario entre sucursales por ahora.</td></tr>`;
@@ -1917,6 +1997,7 @@ async function deleteProductById(id) {
       ultima_actualizacion: nowISOFull()
     });
     toast(`🗑 Producto "${it.nombre}" eliminado en Supabase (bajará a caja automáticamente).`);
+    state.invBajoCache = null;
     await Promise.all([fetchInventarioCloud(state.invPage), fetchInventarioKpiSummary()]);
     renderKpisAndRanking();
     if (state.activeTab === "conteos") fetchActiveCountOnly(false);
@@ -2040,6 +2121,7 @@ async function saveEditProduct(e) {
       toast("✅ Producto actualizado en la nube (bajará a caja automáticamente).");
     }
 
+    state.invBajoCache = null;
     await Promise.all([fetchInventarioCloud(state.invPage), fetchInventarioKpiSummary()]);
     renderKpisAndRanking();
     if (mode === "from_conteo" || state.activeTab === "conteos") {
@@ -2230,65 +2312,112 @@ async function toggleWaBotActiveChat() {
   }
 }
 
-// ==================== ESCÁNER DE CÁMARA ====================
+// ==================== ESCÁNER DE CÁMARA (ANDROID + iOS SAFARI) ====================
+function handleAdminBarcodeHit(rawValue) {
+  const raw = String(rawValue || "").trim();
+  if (!raw) return;
+  const tgt = state.scannerTarget;
+  closeBarcodeScanner();
+  if (tgt === "ep_codigo") {
+    $("ep-codigo").value = raw;
+    $("ep-nombre").focus();
+  } else {
+    $("inp-busq-inv").value = raw;
+    fetchInventarioCloud(0);
+  }
+  toast(`📷 Código leído: ${raw}`);
+}
+
 async function openBarcodeScanner(target = "inv_search") {
+  await closeBarcodeScanner();
   state.scannerTarget = typeof target === "string" ? target : "inv_search";
   $("modal-scanner").classList.remove("hidden");
   const msg = $("scanner-msg");
-  if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
-    msg.textContent = "Tu navegador no permite abrir la cámara (asegúrate de abrir la PWA por HTTPS).";
-    return;
-  }
-  try {
-    const stream = await navigator.mediaDevices.getUserMedia({
-      video: { facingMode: { ideal: "environment" } }
-    });
-    state.scannerStream = stream;
-    const video = $("scanner-video");
-    video.srcObject = stream;
-    await video.play();
+  const video = $("scanner-video");
+  const qrBox = $("scanner-qr-reader");
+  msg.textContent = "⏳ Activando cámara trasera...";
 
-    if ("BarcodeDetector" in window) {
-      const detector = new window.BarcodeDetector({
-        formats: ["ean_13", "ean_8", "code_128", "upc_a", "upc_e", "qr_code"]
+  if ("BarcodeDetector" in window && navigator.mediaDevices && navigator.mediaDevices.getUserMedia) {
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia({
+        video: { facingMode: { ideal: "environment" }, width: { ideal: 1280 }, height: { ideal: 720 } }
       });
-      msg.textContent = "Apunta al código de barras...";
-      const scanLoop = async () => {
+      state.scannerStream = stream;
+      state.scannerBusy = false;
+      if (qrBox) qrBox.classList.add("hidden");
+      video.classList.remove("hidden");
+      video.srcObject = stream;
+      await video.play();
+
+      const detector = new window.BarcodeDetector({
+        formats: ["ean_13", "ean_8", "code_128", "code_39", "upc_a", "upc_e", "itf", "qr_code"]
+      });
+      msg.textContent = "📷 Apunta al código de barras...";
+      const tick = async () => {
         if (!state.scannerStream) return;
-        try {
-          const codes = await detector.detect(video);
-          if (codes && codes.length > 0) {
-            const raw = codes[0].rawValue;
-            const tgt = state.scannerTarget;
-            closeBarcodeScanner();
-            if (tgt === "ep_codigo") {
-              $("ep-codigo").value = raw;
-              $("ep-nombre").focus();
-            } else {
-              $("inp-busq-inv").value = raw;
-              fetchInventarioCloud(0);
+        if (!state.scannerBusy && video.readyState >= 2) {
+          state.scannerBusy = true;
+          try {
+            const codes = await detector.detect(video);
+            if (codes && codes.length > 0 && codes[0].rawValue) {
+              state.scannerBusy = false;
+              handleAdminBarcodeHit(codes[0].rawValue);
+              return;
             }
-            toast(`📷 Código leído: ${raw}`);
-            return;
-          }
-        } catch (_e) {}
-        state.scannerLoopId = requestAnimationFrame(scanLoop);
+          } catch (_e) {}
+          state.scannerBusy = false;
+        }
+        if (state.scannerStream) {
+          state.scannerLoopId = setTimeout(tick, 180);
+        }
       };
-      scanLoop();
-    } else {
-      msg.textContent = "Cámara activa, pero iOS Safari no soporta BarcodeDetector nativo. Escribe el código manualmente en el buscador.";
+      state.scannerLoopId = setTimeout(tick, 180);
+      return;
+    } catch (err) {
+      msg.textContent = `⚠ No se pudo abrir la cámara: ${err.message}`;
+      return;
     }
-  } catch (err) {
-    msg.textContent = `No se pudo abrir la cámara: ${err.message}`;
   }
+
+  // Respaldo completo para iPhone / iPad (iOS Safari) usando Html5Qrcode
+  if (window.Html5Qrcode && qrBox) {
+    try {
+      video.classList.add("hidden");
+      qrBox.classList.remove("hidden");
+      state.scannerHtml5Qr = new window.Html5Qrcode("scanner-qr-reader");
+      await state.scannerHtml5Qr.start(
+        { facingMode: "environment" },
+        { fps: 8, qrbox: { width: 240, height: 130 } },
+        (decodedText) => handleAdminBarcodeHit(decodedText),
+        () => {}
+      );
+      msg.textContent = "📷 Apunta al código de barras (iOS)...";
+      return;
+    } catch (err) {
+      msg.textContent = `⚠ No se pudo abrir la cámara: ${err.message || err}`;
+      return;
+    }
+  }
+
+  msg.textContent = "⚠ Usa HTTPS en Chrome/Safari o escribe el código manualmente.";
 }
 
-function closeBarcodeScanner() {
-  if (state.scannerLoopId) cancelAnimationFrame(state.scannerLoopId);
-  state.scannerLoopId = null;
+async function closeBarcodeScanner() {
+  state.scannerBusy = false;
+  if (state.scannerLoopId) {
+    clearTimeout(state.scannerLoopId);
+    state.scannerLoopId = null;
+  }
   if (state.scannerStream) {
     state.scannerStream.getTracks().forEach((t) => t.stop());
     state.scannerStream = null;
+  }
+  if (state.scannerHtml5Qr) {
+    try {
+      await state.scannerHtml5Qr.stop();
+      state.scannerHtml5Qr.clear();
+    } catch (_e) {}
+    state.scannerHtml5Qr = null;
   }
   $("modal-scanner").classList.add("hidden");
 }
@@ -2355,6 +2484,8 @@ function switchTab(tabName) {
 
   if (tabName === "farmacia" || tabName === "abarrotes") {
     fetchOnDemandGiroInv(tabName);
+  } else if (tabName === "traspasos") {
+    fetchRebalanceoCloud();
   }
 }
 

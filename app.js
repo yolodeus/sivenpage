@@ -2270,10 +2270,13 @@ async function fetchOnDemandGiroInv(tabName) {
     state.farmaciaInvCache = Array.from(merged.values());
     renderFarmacia();
   } else if (tabName === "abarrotes") {
-    state.abarrotesInvCache = await safeSelect(
-      "inventario_sucursales",
-      `select=${INV_COLS_SELECT}&eliminado=eq.false&es_servicio=eq.false&order=existencia.asc&limit=60${sucFilter}`
-    );
+    const [bajos, cads] = await Promise.all([
+      safeSelect("inventario_sucursales", `select=${INV_COLS_SELECT}&eliminado=eq.false&es_servicio=eq.false&order=existencia.asc&limit=60${sucFilter}`),
+      safeSelect("inventario_sucursales", `select=${INV_COLS_SELECT}&eliminado=eq.false&es_servicio=eq.false&datos_extendidos=ilike.*caducidad*&order=nombre.asc&limit=100${sucFilter}`)
+    ]);
+    const merged = new Map();
+    for (const r of [...bajos, ...cads]) merged.set(r.id, r);
+    state.abarrotesInvCache = Array.from(merged.values());
     renderAbarrotes();
   }
 }
@@ -2580,8 +2583,66 @@ function bindEvents() {
   });
 }
 
+// ==================== AUTO-SELECCIÓN DE TEXTO AL HACER CLIC / TOCAR ====================
+function initAutoSelectInputs() {
+  const TYPES_OK = new Set(["text", "number", "search", "tel", "url", "email"]);
+
+  const isEligibleInput = (el) => {
+    if (!el || el.disabled || el.readOnly) return false;
+    const tag = (el.tagName || "").toUpperCase();
+    if (tag === "TEXTAREA") return true;
+    if (tag !== "INPUT") return false;
+    const tp = (el.type || "text").toLowerCase();
+    return TYPES_OK.has(tp);
+  };
+
+  const selectAllSafe = (el) => {
+    if (!el || document.activeElement !== el || !el.value) return;
+    try {
+      el.select();
+    } catch (_e) {}
+    try {
+      const tp = (el.type || "text").toLowerCase();
+      if (tp !== "number" && tp !== "email" && typeof el.setSelectionRange === "function") {
+        el.setSelectionRange(0, el.value.length);
+      }
+    } catch (_e) {}
+  };
+
+  document.addEventListener("focusin", (e) => {
+    const el = e.target;
+    if (!isEligibleInput(el) || !el.value) return;
+    el.dataset.sivenAutoSel = "1";
+    requestAnimationFrame(() => selectAllSafe(el));
+    setTimeout(() => selectAllSafe(el), 35);
+    clearTimeout(el._sivenAutoSelT);
+    el._sivenAutoSelT = setTimeout(() => {
+      if (el.dataset) delete el.dataset.sivenAutoSel;
+    }, 380);
+  });
+
+  document.addEventListener("mouseup", (e) => {
+    const el = e.target;
+    if (!isEligibleInput(el)) return;
+    if (el.dataset.sivenAutoSel === "1") {
+      e.preventDefault();
+      delete el.dataset.sivenAutoSel;
+      selectAllSafe(el);
+    }
+  });
+
+  document.addEventListener("touchend", (e) => {
+    const el = e.target;
+    if (!isEligibleInput(el)) return;
+    if (el.dataset.sivenAutoSel === "1") {
+      setTimeout(() => selectAllSafe(el), 25);
+    }
+  });
+}
+
 // ==================== ARRANQUE ====================
 document.addEventListener("DOMContentLoaded", () => {
+  initAutoSelectInputs();
   initPWA();
   bindEvents();
 

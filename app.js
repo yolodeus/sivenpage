@@ -721,6 +721,59 @@ function sanitizePostgrestToken(tok) {
     .trim();
 }
 
+function extractProviderFromExt(datosExtRaw) {
+  const ext = typeof datosExtRaw === "string" ? safeJsonParse(datosExtRaw, {}) : (datosExtRaw || {});
+  if (!ext || typeof ext !== "object") return "";
+  const provs = ext.proveedores;
+  if (Array.isArray(provs) && provs.length) {
+    for (let i = provs.length - 1; i >= 0; i--) {
+      const p = provs[i];
+      if (p && typeof p === "object" && String(p.proveedor || "").trim()) {
+        return String(p.proveedor).trim().toUpperCase();
+      }
+    }
+  }
+  return String(ext.proveedor || "").trim().toUpperCase();
+}
+
+function mergeProviderIntoDatosExt(datosExtRaw, proveedorTxt, precioCompra = 0) {
+  const ext = typeof datosExtRaw === "string" ? safeJsonParse(datosExtRaw, {}) : (datosExtRaw && typeof datosExtRaw === "object" ? { ...datosExtRaw } : {});
+  const prov = String(proveedorTxt || "").trim().toUpperCase();
+  const prevProvs = Array.isArray(ext.proveedores) ? ext.proveedores.filter((x) => x && typeof x === "object") : [];
+  if (prov) {
+    const hoy = new Date();
+    const fechaStr = `${String(hoy.getDate()).padStart(2, "0")}/${String(hoy.getMonth() + 1).padStart(2, "0")}/${hoy.getFullYear()}`;
+    const pc = Number(precioCompra || 0);
+    const filtrados = prevProvs.filter((x) => String(x.proveedor || "").trim().toUpperCase() !== prov);
+    const existente = prevProvs.find((x) => String(x.proveedor || "").trim().toUpperCase() === prov);
+    filtrados.push({
+      proveedor: prov,
+      clave_prov: existente ? String(existente.clave_prov || "") : "",
+      precio: pc > 0 ? pc : (existente ? Number(existente.precio || 0) : 0),
+      fecha: fechaStr
+    });
+    ext.proveedores = filtrados;
+    ext.proveedor = prov;
+  } else {
+    ext.proveedor = "";
+  }
+  return JSON.stringify(ext);
+}
+
+function populateProviderDatalist() {
+  const dl = $("ep-prov-list");
+  if (!dl) return;
+  const setP = new Set();
+  for (const it of [...(state.invPageRows || []), ...(state.abarrotesInvCache || []), ...(state.farmaciaInvCache || [])]) {
+    const pr = extractProviderFromExt(it && it.datos_extendidos);
+    if (pr) setP.add(pr);
+  }
+  dl.innerHTML = Array.from(setP)
+    .sort()
+    .map((p) => `<option value="${esc(p)}"></option>`)
+    .join("");
+}
+
 function buildInvSearchQueryParam(rawQuery) {
   const tokens = String(rawQuery || "")
     .trim()
@@ -731,7 +784,7 @@ function buildInvSearchQueryParam(rawQuery) {
   if (!tokens.length) return "";
   const buildOrExpr = (t) => {
     const enc = encodeURIComponent(t);
-    return `codigo_barras.ilike.*${enc}*,clave_alterna.ilike.*${enc}*,nombre.ilike.*${enc}*,localizacion.ilike.*${enc}*,categoria.ilike.*${enc}*`;
+    return `codigo_barras.ilike.*${enc}*,clave_alterna.ilike.*${enc}*,nombre.ilike.*${enc}*,localizacion.ilike.*${enc}*,categoria.ilike.*${enc}*,datos_extendidos.ilike.*${enc}*`;
   };
   if (tokens.length === 1) {
     return `&or=(${buildOrExpr(tokens[0])})`;
@@ -897,7 +950,7 @@ function renderInventario() {
       return `<tr>
         <td>${esc(sucursalName(it.sucursal_id))}</td>
         <td><code>${esc(it.codigo_barras)}</code></td>
-        <td><b>${esc(it.nombre)}</b></td>
+        <td><b>${esc(it.nombre)}</b>${extractProviderFromExt(it.datos_extendidos) ? `<div style="font-size:11px;color:#0b5d7a;font-weight:700;">🏭 ${esc(extractProviderFromExt(it.datos_extendidos))}</div>` : ""}</td>
         <td>${esc(it.localizacion || "—")}</td>
         <td class="num"><span class="badge ${badgeCls}">${it.es_servicio ? "SRV" : ex}</span></td>
         <td class="num">${money(it.precio_compra)}</td>
@@ -1763,6 +1816,9 @@ function openNewProductModal(prefill = null) {
   $("ep-venta").value = pf.precio_venta !== undefined ? Number(pf.precio_venta) : 0;
   $("ep-stock").value = pf.existencia !== undefined ? Number(pf.existencia) : 0;
   $("ep-min").value = pf.stock_minimo !== undefined ? Number(pf.stock_minimo) : 5;
+  populateProviderDatalist();
+  $("ep-prov").value = pf.proveedor || extractProviderFromExt(pf.datos_extendidos) || "";
+  $("ep-datos-ext").value = typeof pf.datos_extendidos === "string" && pf.datos_extendidos ? pf.datos_extendidos : "{}";
   $("ep-ubic").value = pf.localizacion || "";
   $("ep-granel").checked = Boolean(pf.es_granel);
   $("ep-servicio").checked = Boolean(pf.es_servicio);
@@ -1798,6 +1854,9 @@ function openEditProductModal(id) {
   $("ep-venta").value = Number(it.precio_venta || 0);
   $("ep-stock").value = Number(it.existencia || 0);
   $("ep-min").value = Number(it.stock_minimo || 5);
+  populateProviderDatalist();
+  $("ep-prov").value = extractProviderFromExt(it.datos_extendidos) || "";
+  $("ep-datos-ext").value = typeof it.datos_extendidos === "string" && it.datos_extendidos ? it.datos_extendidos : "{}";
   $("ep-ubic").value = it.localizacion || "";
   $("ep-granel").checked = Boolean(it.es_granel);
   $("ep-servicio").checked = Boolean(it.es_servicio);
@@ -1829,6 +1888,9 @@ function openDuplicateProductModal(id) {
   $("ep-venta").value = Number(it.precio_venta || 0);
   $("ep-stock").value = Number(it.existencia || 0);
   $("ep-min").value = Number(it.stock_minimo || 5);
+  populateProviderDatalist();
+  $("ep-prov").value = extractProviderFromExt(it.datos_extendidos) || "";
+  $("ep-datos-ext").value = typeof it.datos_extendidos === "string" && it.datos_extendidos ? it.datos_extendidos : "{}";
   $("ep-ubic").value = it.localizacion || "";
   $("ep-granel").checked = Boolean(it.es_granel);
   $("ep-servicio").checked = Boolean(it.es_servicio);
@@ -1887,6 +1949,7 @@ async function saveEditProduct(e) {
     existencia: Number($("ep-stock").value || 0),
     stock_minimo: Number($("ep-min").value || 0),
     localizacion: $("ep-ubic").value.trim(),
+    datos_extendidos: mergeProviderIntoDatosExt($("ep-datos-ext").value, $("ep-prov").value, $("ep-compra").value),
     es_granel: $("ep-granel").checked,
     es_servicio: $("ep-servicio").checked,
     requiere_receta: $("ep-receta").checked,

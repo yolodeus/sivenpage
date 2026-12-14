@@ -427,7 +427,7 @@
           </div>
 
           <div class="toolbar-inline">
-            <input id="inp-busq-inv" type="search" placeholder="🔍 Buscar en Supabase (código, nombre, estante o categoría)..." />
+            <input id="inp-busq-inv" type="search" placeholder="🔍 Buscar en Supabase (código, nombre, proveedor, estante o categoría)..." />
             <button type="button" id="btn-inv-buscar" class="btn btn-primary btn-sm">🔍 Buscar</button>
             <select id="sel-filtro-inv" style="flex:0 1 190px;">
               <option value="TODOS">Todos los artículos</option>
@@ -886,10 +886,18 @@
             <input id="ep-min" type="number" step="0.01" min="0" required />
           </div>
         </div>
-        <div class="field">
-          <label for="ep-ubic">Estante / Pasillo / Ubicación</label>
-          <input id="ep-ubic" type="text" placeholder="Ej. Pasillo 2 · Estante A" />
+        <div class="grid-2">
+          <div class="field">
+            <label for="ep-prov">Proveedor</label>
+            <input id="ep-prov" type="text" list="ep-prov-list" placeholder="Ej. Coca-Cola, Bimbo, Mayorista..." />
+            <datalist id="ep-prov-list"></datalist>
+          </div>
+          <div class="field">
+            <label for="ep-ubic">Estante / Pasillo / Ubicación</label>
+            <input id="ep-ubic" type="text" placeholder="Ej. Pasillo 2 · Estante A" />
+          </div>
         </div>
+        <input type="hidden" id="ep-datos-ext" value="{}" />
         <div class="check-row">
           <label><input id="ep-granel" type="checkbox" /> ⚖ A granel</label>
           <label><input id="ep-servicio" type="checkbox" /> 🛠 Servicio</label>

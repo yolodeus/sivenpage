@@ -259,8 +259,11 @@
           <label for="emp-notas">Observaciones para el Administrador (Opcional)</label>
           <textarea id="emp-notas" rows="2" placeholder="Ej. Pasillo PVC terminado / 2 cajas dañadas..."></textarea>
         </div>
+        <div id="emp-live-sync-strip" class="emp-sync-strip">
+          <span id="emp-live-sync-txt">🟢 Envío en vivo activo: cada escaneo aparece al instante al Administrador</span>
+        </div>
         <button type="button" id="btn-emp-submit-count" class="btn btn-accent btn-block">
-          💾 Guardar Conteo
+          ✅ Finalizar Conteo
         </button>
         <div style="font-size:11.5px;color:#64748b;margin-top:8px;text-align:center;">
           Al pulsar <b>Guardar Conteo</b> se suben solo los cambios nuevos o editados (ahorra megas). Si te equivocaste en una cantidad, corrígela en la tabla y vuelve a pulsar <b>Guardar Conteo</b>.
@@ -473,10 +476,8 @@
           <div class="section-header">
             <h2 class="section-title">📋 Tabla de Conteo de Mercancía por Sucursal</h2>
             <div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center;">
-              <label style="display:flex;align-items:center;gap:5px;font-size:12px;font-weight:700;color:#071525;">
-                <input type="checkbox" id="chk-live-conteo" /> En vivo (15s · ligero)
-              </label>
-              <button type="button" id="btn-ref-conteo-vivo" class="btn btn-cyan btn-sm">🔄 Actualizar Solo Conteo</button>
+              <span id="lbl-conteo-live-badge" class="live-instant-pill"><span class="live-instant-dot"></span> En vivo automático</span>
+              <button type="button" id="btn-ref-conteo-vivo" class="btn btn-soft btn-sm">🔄 Refrescar</button>
             </div>
           </div>
 

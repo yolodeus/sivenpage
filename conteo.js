@@ -29,6 +29,9 @@ window.SivenConteoMovil = (function () {
     lastScannedRaw: "",
     lastScannedAt: 0,
     pendingItem: null, // Producto recién escaneado esperando pulsar "✔ Aceptar" para agregarse a la lista
+    autoSyncTimer: null,
+    autoSyncInFlight: false,
+    autoSyncQueued: false,
     audioCtx: null,
     initialized: false
   };
@@ -215,6 +218,7 @@ window.SivenConteoMovil = (function () {
     if (beep) playBeep(true);
     saveDraft();
     renderCountUI();
+    scheduleInstantCloudSync();
   }
 
   function setExactCount(cod, qty, allowZeroDelete = false) {
@@ -234,6 +238,7 @@ window.SivenConteoMovil = (function () {
     item.actualizado_en = Date.now();
     saveDraft();
     renderCountUI();
+    scheduleInstantCloudSync();
   }
 
   function removeItemFromCount(cod, askConfirm = true) {
@@ -248,6 +253,7 @@ window.SivenConteoMovil = (function () {
     delete st.counts[cod];
     saveDraft();
     renderCountUI();
+    scheduleInstantCloudSync();
   }
 
   // ==================== RECUADRO INLINE DE CANTIDAD + BOTÓN ACEPTAR ====================
@@ -391,17 +397,23 @@ window.SivenConteoMovil = (function () {
     $("emp-kpi-piezas").textContent = String(totalPiezas);
 
     const btnSave = $("btn-emp-submit-count");
-    if (btnSave) {
-      if (pendCount > 0) {
-        btnSave.textContent = `💾 Guardar Conteo (${pendCount} cambio${pendCount === 1 ? "" : "s"} pendiente${pendCount === 1 ? "" : "s"})`;
-        btnSave.className = "btn btn-accent btn-block";
+    const syncStripTxt = $("emp-live-sync-txt");
+    if (syncStripTxt) {
+      if (st.autoSyncInFlight) {
+        syncStripTxt.textContent = "⏳ Enviando escaneo al Administrador en tiempo real...";
+      } else if (pendCount > 0) {
+        syncStripTxt.textContent = `⏳ ${pendCount} cambio(s) en cola para envío automático...`;
       } else if (totalSkus > 0) {
-        btnSave.textContent = "✅ Conteo Guardado en la Nube (sin cambios pendientes)";
-        btnSave.className = "btn btn-primary btn-block";
+        syncStripTxt.textContent = `🟢 ${totalSkus} producto(s) ya visibles en vivo en la pantalla del Administrador`;
       } else {
-        btnSave.textContent = "💾 Guardar Conteo";
-        btnSave.className = "btn btn-accent btn-block";
+        syncStripTxt.textContent = "🟢 Envío en vivo activo: cada escaneo aparece al instante al Administrador";
       }
+    }
+    if (btnSave) {
+      btnSave.textContent = totalSkus > 0
+        ? `✅ Finalizar Conteo (${totalSkus} producto${totalSkus === 1 ? "" : "s"})`
+        : "✅ Finalizar Conteo";
+      btnSave.className = "btn btn-accent btn-block";
     }
 
     // Mantener oculto el recuadro si NO hay un producto escaneado pendiente de aceptar
@@ -475,7 +487,7 @@ window.SivenConteoMovil = (function () {
       inp.addEventListener("change", () => {
         const c = inp.dataset.cInput;
         setExactCount(c, inp.value, false);
-        notify("✏ Cantidad editada. Pulsa 'Guardar Conteo' para actualizarla.");
+        notify("✏ Cantidad actualizada en vivo.");
       });
     });
 
@@ -652,53 +664,118 @@ window.SivenConteoMovil = (function () {
     $("btn-emp-toggle-cam").className = "btn btn-primary";
   }
 
-  // ==================== GUARDAR CONTEO INCREMENTAL EN SUPABASE ====================
+  // ==================== ENVÍO INSTANTÁNEO POR ESCANEO + FINALIZAR CONTEO ====================
+  function getCurrentZoneAndNotes(extraTag = "") {
+    const depto = $("emp-sel-depto") ? ($("emp-sel-depto").value || "Conteo General") : "Conteo General";
+    const pasillo = $("emp-inp-pasillo") ? $("emp-inp-pasillo").value.trim() : "";
+    const zona = pasillo ? `${depto} · ${pasillo}` : depto;
+    const baseNotas = $("emp-notas") ? $("emp-notas").value.trim() : "";
+    const notas = extraTag ? (baseNotas ? `${baseNotas} ${extraTag}` : extraTag) : baseNotas;
+    return { zona, notas };
+  }
+
+  function scheduleInstantCloudSync(delayMs = 180) {
+    clearTimeout(st.autoSyncTimer);
+    st.autoSyncTimer = setTimeout(() => {
+      flushDeltaToCloudSilent();
+    }, delayMs);
+  }
+
+  async function flushDeltaToCloudSilent() {
+    if (st.autoSyncInFlight) {
+      st.autoSyncQueued = true;
+      return;
+    }
+    const entries = Object.values(st.counts);
+    const itemsDelta = entries.filter((x) => x.dirty || !x.synced);
+    const deletedCodes = st.deletedCodes.slice();
+    if (!itemsDelta.length && !deletedCodes.length) {
+      return;
+    }
+
+    st.autoSyncInFlight = true;
+    st.autoSyncQueued = false;
+    renderCountUI();
+
+    const { zona, notas } = getCurrentZoneAndNotes();
+    // Capturar snapshot de cantidades enviadas para detectar si el empleado edita mientras se envía
+    const sentQtyMap = {};
+    for (const it of itemsDelta) {
+      sentQtyMap[it.codigo] = Number(it.cantidad || 0);
+    }
+
+    try {
+      await window.sivenClient.saveActiveCountIncremental(zona, notas, itemsDelta, deletedCodes);
+      for (const it of itemsDelta) {
+        const cur = st.counts[it.codigo];
+        if (cur && Number(cur.cantidad || 0) === sentQtyMap[it.codigo]) {
+          cur.synced = true;
+          cur.dirty = false;
+        }
+      }
+      st.deletedCodes = st.deletedCodes.filter((c) => !deletedCodes.includes(c));
+      saveDraft();
+    } catch (err) {
+      const m = String((err && err.message) || "");
+      if (/inv[aá]lid|incorrect|desactivad/i.test(m) && typeof window.sivenForceEmpRelogin === "function") {
+        window.sivenForceEmpRelogin("Tu usuario o contraseña cambiaron en SIVEN. Tu conteo local sigue guardado: inicia sesión de nuevo para continuar.");
+      } else {
+        const strip = $("emp-live-sync-txt");
+        if (strip) strip.textContent = "⚠ Sin señal: los cambios quedan en cola y se enviarán al reconectar";
+      }
+    } finally {
+      st.autoSyncInFlight = false;
+      renderCountUI();
+      if (st.autoSyncQueued) {
+        st.autoSyncQueued = false;
+        scheduleInstantCloudSync(250);
+      }
+    }
+  }
+
   async function saveCountToBranchTable() {
     if (st.pendingItem) {
       notify("⚠ Tienes un producto escaneado pendiente. Pulsa '✔ Aceptar y Agregar' o '✕ Cancelar' primero.");
       return;
     }
     const entries = Object.values(st.counts);
-    const itemsDelta = entries.filter((x) => x.dirty || !x.synced);
-    const deletedCodes = st.deletedCodes.slice();
-
-    if (!itemsDelta.length && !deletedCodes.length) {
-      if (!entries.length) {
-        notify("⚠ Escanea al menos un producto antes de guardar.");
-      } else {
-        notify("✅ Todos los productos de tu tabla ya están guardados.");
-      }
+    if (!entries.length && !st.deletedCodes.length) {
+      notify("⚠ Escanea al menos un producto antes de finalizar el conteo.");
       return;
     }
 
-    const depto = $("emp-sel-depto").value || "Conteo General";
-    const pasillo = $("emp-inp-pasillo").value.trim();
-    const zona = pasillo ? `${depto} · ${pasillo}` : depto;
-    const notas = $("emp-notas").value.trim();
+    const okFin = window.confirm(
+      `¿Finalizar este conteo de mercancía?\n\n` +
+      `• Productos contados: ${entries.length}\n` +
+      `• Todos tus escaneos ya fueron enviados a la tabla del Administrador.\n\n` +
+      `Al confirmar, se enviará el cierre con tus observaciones y tu lista local quedará limpia para iniciar un conteo nuevo.`
+    );
+    if (!okFin) return;
 
     const btn = $("btn-emp-submit-count");
     btn.disabled = true;
-    btn.textContent = "⏳ Guardando cambios en Supabase...";
+    btn.textContent = "⏳ Finalizando conteo...";
 
     try {
-      const res = await window.sivenClient.saveActiveCountIncremental(zona, notas, itemsDelta, deletedCodes);
-      for (const it of itemsDelta) {
-        if (st.counts[it.codigo]) {
-          st.counts[it.codigo].synced = true;
-          st.counts[it.codigo].dirty = false;
-        }
-      }
-      st.deletedCodes = [];
-      saveDraft();
-      renderCountUI();
-      notify(`✅ Guardado en la tabla de tu sucursal (${res.guardados || itemsDelta.length} actualizado(s)).`);
+      clearTimeout(st.autoSyncTimer);
+      // Asegurar que cualquier cambio pendiente + nota de [FINALIZADO] queden guardados en Supabase
+      const { zona, notas } = getCurrentZoneAndNotes("[FINALIZADO]");
+      const itemsToSend = entries.filter((x) => x.dirty || !x.synced);
+      const deletedCodes = st.deletedCodes.slice();
+      // Si todo ya estaba sincronizado pero hay observaciones/cierre, actualizar al menos el último renglón con [FINALIZADO]
+      const payloadItems = itemsToSend.length ? itemsToSend : (entries.length ? [entries[0]] : []);
+      await window.sivenClient.saveActiveCountIncremental(zona, notas, payloadItems, deletedCodes);
+
+      await stopCameraScanner();
+      clearDraft(false);
+      notify("✅ Conteo finalizado. El Administrador ya tiene tu lista completa para revisión.");
     } catch (err) {
       const m = String((err && err.message) || "");
       if (/inv[aá]lid|incorrect|desactivad/i.test(m) && typeof window.sivenForceEmpRelogin === "function") {
-        window.sivenForceEmpRelogin("Tu usuario o contraseña cambiaron en SIVEN. Tu conteo local sigue guardado: inicia sesión de nuevo para enviarlo.");
+        window.sivenForceEmpRelogin("Tu usuario o contraseña cambiaron en SIVEN. Tu conteo local sigue guardado: inicia sesión de nuevo para finalizarlo.");
         return;
       }
-      notify(`⚠ Error al guardar: ${m}`);
+      notify(`⚠ Error al finalizar conteo: ${m}`);
     } finally {
       btn.disabled = false;
       renderCountUI();

@@ -261,14 +261,15 @@ window.SivenConteoMovil = (function () {
     st.pendingItem = prodObj;
     const card = $("emp-last-card");
     const cod = String(prodObj.codigo_barras || prodObj.codigo || "").trim();
-    const prevQty = st.counts[cod] ? Number(st.counts[cod].cantidad || 0) : 0;
+    const prevEntry = st.counts[cod] || null;
+    const prevQty = prevEntry ? Number(prevEntry.cantidad || 0) : 0;
     const esNuevo = Boolean(prodObj.no_en_catalogo);
 
     card.classList.toggle("is-unregistered", esNuevo);
     $("emp-last-label").textContent = esNuevo
-      ? "⚠ PRODUCTO NO REGISTRADO — INGRESA CANTIDAD Y ACEPTA"
+      ? "⚠ PRODUCTO NO REGISTRADO — DESCRIPCIÓN, CANTIDAD Y ACEPTA"
       : "📦 PRODUCTO ESCANEADO — INGRESA CANTIDAD Y ACEPTA";
-    $("emp-last-name").textContent = prodObj.nombre || cod;
+    $("emp-last-name").textContent = (prevEntry && prevEntry.nombre) || prodObj.nombre || cod;
 
     const metaParts = [`Código: ${cod}`, `Estante: ${prodObj.localizacion || "—"}`];
     if (prevQty > 0) {
@@ -276,10 +277,28 @@ window.SivenConteoMovil = (function () {
     }
     $("emp-last-meta").textContent = metaParts.join(" · ");
     $("inp-last-qty").value = "1";
+
+    const unregWrap = $("emp-last-unreg-wrap");
+    const unregInp = $("inp-last-unreg-desc");
+    if (unregWrap && unregInp) {
+      unregWrap.classList.toggle("hidden", !esNuevo);
+      if (esNuevo) {
+        const prevNom = prevEntry ? String(prevEntry.nombre || "").trim() : "";
+        const tieneDescReal = prevNom && prevNom !== cod && !/^\[sin registrar\]/i.test(prevNom);
+        unregInp.value = tieneDescReal ? prevNom : "";
+      } else {
+        unregInp.value = "";
+      }
+    }
+
     card.classList.remove("hidden");
 
     const pill = $("emp-scanner-pill");
-    if (pill) pill.textContent = "✏ Ingresa cantidad y pulsa ✔ Aceptar";
+    if (pill) {
+      pill.textContent = esNuevo
+        ? "✏ Escribe descripción breve, cantidad y pulsa ✔ Aceptar"
+        : "✏ Ingresa cantidad y pulsa ✔ Aceptar";
+    }
 
     ensureVideoPlaying();
   }
@@ -291,6 +310,10 @@ window.SivenConteoMovil = (function () {
       card.classList.add("hidden");
       card.classList.remove("is-unregistered");
     }
+    const unregWrap = $("emp-last-unreg-wrap");
+    const unregInp = $("inp-last-unreg-desc");
+    if (unregWrap) unregWrap.classList.add("hidden");
+    if (unregInp) unregInp.value = "";
     const pill = $("emp-scanner-pill");
     if (pill && st.camActive) {
       pill.textContent = "📷 Cámara activa — apunta al siguiente código";
@@ -323,8 +346,20 @@ window.SivenConteoMovil = (function () {
       return;
     }
 
-    const item = st.pendingItem;
+    const item = { ...st.pendingItem };
     const cod = String(item.codigo_barras || item.codigo || "").trim();
+    if (item.no_en_catalogo) {
+      const descTxt = $("inp-last-unreg-desc") ? $("inp-last-unreg-desc").value.trim() : "";
+      const prevNom = st.counts[cod] ? String(st.counts[cod].nombre || "").trim() : "";
+      const prevEsReal = prevNom && prevNom !== cod && !/^\[sin registrar\]/i.test(prevNom);
+      if (descTxt) {
+        item.nombre = descTxt;
+      } else if (prevEsReal) {
+        item.nombre = prevNom;
+      } else {
+        item.nombre = `[Sin registrar] ${cod}`;
+      }
+    }
     // Ocultar recuadro antes de re-renderizar y agregar a la lista
     st.pendingItem = null;
     st.lastScannedRaw = cod;
@@ -850,6 +885,13 @@ window.SivenConteoMovil = (function () {
       ensureVideoPlaying();
     });
     $("inp-last-qty").addEventListener("keydown", (e) => {
+      if (e.key === "Enter") {
+        e.preventDefault();
+        acceptPendingItem();
+      }
+    });
+    $("inp-last-unreg-desc").addEventListener("focus", () => ensureVideoPlaying());
+    $("inp-last-unreg-desc").addEventListener("keydown", (e) => {
       if (e.key === "Enter") {
         e.preventDefault();
         acceptPendingItem();

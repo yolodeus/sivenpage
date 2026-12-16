@@ -64,10 +64,6 @@ const state = {
   conteoVivoRows: [],
   conteoVivoInvMap: {},
   liveConteoTimer: null,
-  conteoWs: null,
-  conteoWsHb: null,
-  conteoWsReady: false,
-  conteoWsSid: 0,
   liveTimer: null,
   deferredInstallPrompt: null,
   scannerStream: null,
@@ -1015,110 +1011,6 @@ function getActiveCountBranchId() {
   return state.sucursales.length ? Number(state.sucursales[0].id) : 0;
 }
 
-function stopConteoRealtimeStream() {
-  clearInterval(state.liveConteoTimer);
-  state.liveConteoTimer = null;
-  clearInterval(state.conteoWsHb);
-  state.conteoWsHb = null;
-  state.conteoWsReady = false;
-  state.conteoWsSid = 0;
-  if (state.conteoWs) {
-    try {
-      state.conteoWs.onclose = null;
-      state.conteoWs.close();
-    } catch (_e) {}
-    state.conteoWs = null;
-  }
-}
-
-function updateConteoLiveBadge(mode = "polling") {
-  const b = $("lbl-conteo-live-badge");
-  if (!b) return;
-  if (mode === "realtime") {
-    b.innerHTML = `<span class="live-instant-dot"></span> En vivo instantáneo`;
-  } else {
-    b.innerHTML = `<span class="live-instant-dot"></span> En vivo automático`;
-  }
-}
-
-function startConteoRealtimeStream() {
-  stopConteoRealtimeStream();
-  const sid = getActiveCountBranchId();
-  if (!sid || !window.sivenClient || !window.sivenClient.url || !window.sivenClient.anonKey) return;
-
-  state.conteoWsSid = sid;
-  // Respaldo automático ligero cada 4s mientras el dueño ve la pestaña Conteo (se pausa si WebSocket Realtime está conectado)
-  state.liveConteoTimer = setInterval(() => {
-    if (state.activeTab === "conteos" && !state.conteoWsReady) {
-      fetchActiveCountOnly(false, true);
-    }
-  }, 4000);
-
-  // Conectar por WebSocket nativo a Supabase Realtime para actualización instantánea (< 1s)
-  try {
-    const wsBase = window.sivenClient.url.replace(/^https:\/\//i, "wss://").replace(/^http:\/\//i, "ws://");
-    const wsUrl = `${wsBase}/realtime/v1/websocket?apikey=${encodeURIComponent(window.sivenClient.anonKey)}&vsn=1.0.0`;
-    const ws = new WebSocket(wsUrl);
-    state.conteoWs = ws;
-    let refSeq = 1;
-
-    ws.onopen = () => {
-      if (state.conteoWs !== ws) return;
-      const jwt = window.sivenClient.accessToken || window.sivenClient.anonKey;
-      ws.send(
-        JSON.stringify({
-          topic: `realtime:public:conteo_activo_sucursales:sucursal_id=eq.${sid}`,
-          event: "phx_join",
-          payload: {
-            config: {
-              postgres_changes: [
-                {
-                  event: "*",
-                  schema: "public",
-                  table: "conteo_activo_sucursales",
-                  filter: `sucursal_id=eq.${sid}`
-                }
-              ]
-            },
-            access_token: jwt
-          },
-          ref: String(refSeq++)
-        })
-      );
-      state.conteoWsHb = setInterval(() => {
-        if (ws.readyState === WebSocket.OPEN) {
-          ws.send(JSON.stringify({ topic: "phoenix", event: "heartbeat", payload: {}, ref: String(refSeq++) }));
-        }
-      }, 25000);
-    };
-
-    ws.onmessage = (ev) => {
-      try {
-        const msg = JSON.parse(ev.data);
-        if (msg.event === "phx_reply" && msg.payload && msg.payload.status === "ok" && String(msg.topic || "").startsWith("realtime:")) {
-          state.conteoWsReady = true;
-          updateConteoLiveBadge("realtime");
-        } else if (msg.event === "postgres_changes") {
-          fetchActiveCountOnly(false, true);
-        }
-      } catch (_e) {}
-    };
-
-    ws.onerror = () => {
-      state.conteoWsReady = false;
-      updateConteoLiveBadge("polling");
-    };
-
-    ws.onclose = () => {
-      state.conteoWsReady = false;
-      updateConteoLiveBadge("polling");
-    };
-  } catch (_e) {
-    state.conteoWsReady = false;
-    updateConteoLiveBadge("polling");
-  }
-}
-
 async function fetchActiveCountOnly(showToastMsg = false, silentStatus = false) {
   const sid = getActiveCountBranchId();
   const stLbl = $("lbl-conteo-vivo-status");
@@ -1281,7 +1173,7 @@ function renderConteoVivoAdmin() {
     btn.addEventListener("click", () => {
       const it = ev.detalle[Number(btn.dataset.addCvIdx)];
       if (!it) return;
-      const nombreSugerido = it.nombre && it.nombre !== it.codigo && !/^no registrado/i.test(it.nombre) ? it.nombre : "";
+      const nombreSugerido = it.nombre && it.nombre !== it.codigo && !/^(no registrado|\[sin registrar\])/i.test(it.nombre) ? it.nombre : "";
       openNewProductModal({
         sucursal_id: sid,
         codigo_barras: it.codigo,
@@ -1565,7 +1457,7 @@ async function openConteoDetailModal(rowId) {
       const it = det[Number(btn.dataset.addCdIdx)];
       if (!it) return;
       $("modal-conteo-det").classList.add("hidden");
-      const nombreSugerido = it.nombre && it.nombre !== it.codigo && !/^no registrado/i.test(it.nombre) ? it.nombre : "";
+      const nombreSugerido = it.nombre && it.nombre !== it.codigo && !/^(no registrado|\[sin registrar\])/i.test(it.nombre) ? it.nombre : "";
       openNewProductModal({
         sucursal_id: Number(row.sucursal_id),
         codigo_barras: it.codigo,
@@ -2607,9 +2499,6 @@ function switchTab(tabName) {
   }
   if (tabName === "conteos") {
     fetchActiveCountOnly(false, true);
-    startConteoRealtimeStream();
-  } else {
-    stopConteoRealtimeStream();
   }
 }
 
@@ -2730,7 +2619,7 @@ function bindEvents() {
 
   const handleLogout = () => {
     clearInterval(state.liveTimer);
-    stopConteoRealtimeStream();
+    clearInterval(state.liveConteoTimer);
     if (window.SivenConteoMovil) window.SivenConteoMovil.close();
     state.manualServerVisible = false;
     state.manualAdminEmailVisible = false;
@@ -2743,15 +2632,22 @@ function bindEvents() {
   $("btn-cd-aprobar").addEventListener("click", () => aprobarYAplicarConteo(true));
   $("btn-cd-aprobar-sin").addEventListener("click", () => aprobarYAplicarConteo(false));
   $("btn-cd-csv").addEventListener("click", exportConteoDetailCsv);
-  $("sel-conteo-sucursal").addEventListener("change", () => {
-    fetchActiveCountOnly(false);
-    if (state.activeTab === "conteos") startConteoRealtimeStream();
-  });
+  $("sel-conteo-sucursal").addEventListener("change", () => fetchActiveCountOnly(false));
   $("btn-ref-conteo-vivo").addEventListener("click", () => fetchActiveCountOnly(true));
   $("btn-cv-aprobar").addEventListener("click", () => aprobarConteoVivo(true));
   $("btn-cv-aprobar-sin").addEventListener("click", () => aprobarConteoVivo(false));
   $("btn-cv-vaciar").addEventListener("click", vaciarConteoVivo);
   $("btn-cv-csv").addEventListener("click", exportConteoVivoCsv);
+  $("chk-live-conteo").addEventListener("change", (e) => {
+    clearInterval(state.liveConteoTimer);
+    if (e.target.checked) {
+      fetchActiveCountOnly(false, true);
+      state.liveConteoTimer = setInterval(() => {
+        if (state.activeTab === "conteos") fetchActiveCountOnly(false, true);
+      }, 5000);
+      toast("🟢 Conteo en vivo activado (se actualiza cada 5s).");
+    }
+  });
 
   $("btn-refresh-top").addEventListener("click", refreshAllData);
   $("btn-export-csv").addEventListener("click", exportActiveTabCsv);

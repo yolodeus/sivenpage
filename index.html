@@ -211,6 +211,10 @@
           <button type="button" id="btn-last-plus" class="qty-btn plus">+</button>
           <button type="button" id="btn-last-plus5" class="qty-btn plus5">+5</button>
         </div>
+        <div id="emp-last-unreg-wrap" class="unreg-desc-wrap hidden">
+          <label for="inp-last-unreg-desc">📝 Breve descripción del producto (para el Administrador)</label>
+          <input id="inp-last-unreg-desc" type="text" maxlength="160" class="unreg-desc-input" placeholder="Ej. Jabón Zote Rosa 200g / Galletas María..." autocomplete="off" />
+        </div>
         <div class="last-scanned-actions">
           <button type="button" id="btn-last-cancel" class="btn btn-cancel-scan">✕ Cancelar</button>
           <button type="button" id="btn-last-accept" class="btn btn-accent">✔ Aceptar y Agregar</button>
@@ -476,8 +480,10 @@
           <div class="section-header">
             <h2 class="section-title">📋 Tabla de Conteo de Mercancía por Sucursal</h2>
             <div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center;">
-              <span id="lbl-conteo-live-badge" class="live-instant-pill"><span class="live-instant-dot"></span> En vivo automático</span>
-              <button type="button" id="btn-ref-conteo-vivo" class="btn btn-soft btn-sm">🔄 Refrescar</button>
+              <label style="display:flex;align-items:center;gap:5px;font-size:12px;font-weight:700;color:#071525;">
+                <input type="checkbox" id="chk-live-conteo" /> En vivo (5s · ligero)
+              </label>
+              <button type="button" id="btn-ref-conteo-vivo" class="btn btn-cyan btn-sm">🔄 Actualizar Solo Conteo</button>
             </div>
           </div>
 

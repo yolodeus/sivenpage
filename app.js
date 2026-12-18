@@ -63,6 +63,7 @@ const state = {
   activeConteo: null,
   conteoVivoRows: [],
   conteoVivoInvMap: {},
+  conteoFotoCache: {},
   liveConteoTimer: null,
   liveTimer: null,
   deferredInstallPrompt: null,
@@ -1023,10 +1024,10 @@ async function fetchActiveCountOnly(showToastMsg = false, silentStatus = false) 
   if (stLbl && !silentStatus) stLbl.textContent = "⏳ Consultando conteo...";
 
   try {
-    // 1. Consulta ULTRA LIGERA: solo los productos que están siendo contados en ESA sucursal
+    // 1. Consulta ULTRA LIGERA: solo los productos contados (NUNCA descarga foto_b64 cada 5s)
     const rows = await safeSelect(
       "conteo_activo_sucursales",
-      `select=*&sucursal_id=eq.${sid}&order=ultima_actualizacion.desc&limit=1000`
+      `select=id,sucursal_id,codigo_barras,nombre,localizacion,zona,cantidad_contada,usuario,notas,ultima_actualizacion,tiene_foto&sucursal_id=eq.${sid}&order=ultima_actualizacion.desc&limit=1000`
     );
     state.conteoVivoRows = rows;
 
@@ -1074,12 +1075,61 @@ function buildConteoVivoEvaluado() {
   const rows = state.conteoVivoRows || [];
   const invMap = state.conteoVivoInvMap || {};
   let faltantes = 0, sobrantes = 0, cuadrados = 0, difCostoTot = 0, difVentaTot = 0, piezasTot = 0;
-  const detalle = [];
 
+  // Agrupar por código de barras para SUMAR los conteos de 2 o más empleados sin que se sobrescriban
+  const agrupados = new Map();
   for (const r of rows) {
     const cod = String(r.codigo_barras || "").trim();
-    const ref = invMap[cod.toLowerCase()];
-    const contado = Math.round(Number(r.cantidad_contada || 0) * 1000) / 1000;
+    if (!cod) continue;
+    const key = cod.toLowerCase();
+    const cantRow = Math.round(Number(r.cantidad_contada || 0) * 1000) / 1000;
+    if (cantRow <= 0) continue;
+    const nomRow = String(r.nombre || "").trim();
+    const esDescReal = nomRow && nomRow.toLowerCase() !== key && !/^(no registrado|\[sin registrar\])/i.test(nomRow);
+    const usrRow = String(r.usuario || "").trim();
+    const zonaRow = String(r.zona || "").trim();
+    const locRow = String(r.localizacion || "").trim();
+    const notaRow = String(r.notas || "").trim();
+    const tsRow = String(r.ultima_actualizacion || "");
+
+    if (!agrupados.has(key)) {
+      agrupados.set(key, {
+        id: r.id,
+        codigo: cod,
+        nombre: nomRow || cod,
+        tieneDescReal: esDescReal,
+        localizacion: locRow,
+        zonas: zonaRow ? [zonaRow] : [],
+        contado: cantRow,
+        usuarios: usrRow ? [usrRow] : [],
+        notas: notaRow ? [notaRow] : [],
+        actualizado: tsRow || "—",
+        tieneFoto: Boolean(r.tiene_foto),
+        fotoRowId: r.tiene_foto ? r.id : 0
+      });
+    } else {
+      const g = agrupados.get(key);
+      g.contado = Math.round((g.contado + cantRow) * 1000) / 1000;
+      if (!g.tieneDescReal && esDescReal) {
+        g.nombre = nomRow;
+        g.tieneDescReal = true;
+      }
+      if (!g.localizacion && locRow) g.localizacion = locRow;
+      if (zonaRow && !g.zonas.includes(zonaRow)) g.zonas.push(zonaRow);
+      if (usrRow && !g.usuarios.includes(usrRow)) g.usuarios.push(usrRow);
+      if (notaRow && !g.notas.includes(notaRow)) g.notas.push(notaRow);
+      if (tsRow && tsRow > g.actualizado) g.actualizado = tsRow;
+      if (r.tiene_foto && !g.fotoRowId) {
+        g.tieneFoto = true;
+        g.fotoRowId = r.id;
+      }
+    }
+  }
+
+  const detalle = [];
+  for (const g of agrupados.values()) {
+    const ref = invMap[g.codigo.toLowerCase()];
+    const contado = g.contado;
     const sistema = ref ? Math.round(Number(ref.existencia || 0) * 1000) / 1000 : 0;
     const cu = ref ? Number(ref.precio_compra || 0) : 0;
     const pv = ref ? Number(ref.precio_venta || 0) : 0;
@@ -1098,23 +1148,53 @@ function buildConteoVivoEvaluado() {
     else { estatus = "SOBRANTE"; sobrantes++; }
 
     detalle.push({
-      id: r.id,
-      codigo: cod,
-      nombre: (ref && ref.nombre) || r.nombre || cod,
-      localizacion: (ref && ref.localizacion) || r.localizacion || "",
-      zona: r.zona || "Conteo General",
+      id: g.id,
+      codigo: g.codigo,
+      nombre: (ref && ref.nombre) || g.nombre || g.codigo,
+      localizacion: (ref && ref.localizacion) || g.localizacion || "",
+      zona: g.zonas.join(" / ") || "Conteo General",
       contado,
       teorico: sistema,
       diferencia: dif,
       dif_costo: impC,
       dif_venta: impV,
       estatus,
-      usuario: r.usuario || "—",
-      notas: r.notas || "",
-      actualizado: r.ultima_actualizacion || "—"
+      usuario: g.usuarios.join(", ") || "—",
+      notas: g.notas.join(" | "),
+      actualizado: g.actualizado,
+      tiene_foto: g.tieneFoto,
+      foto_row_id: g.fotoRowId
     });
   }
   return { detalle, faltantes, sobrantes, cuadrados, difCostoTot, difVentaTot, piezasTot: Math.round(piezasTot * 1000) / 1000 };
+}
+
+async function openConteoFotoModal(rowId, nombre, codigo, usuario) {
+  if (!rowId) return;
+  $("cf-title").textContent = `📷 ${nombre || codigo}`;
+  $("cf-meta").textContent = `Código: ${codigo} · Capturada por: ${usuario || "Empleado"}`;
+  $("cf-img").classList.add("hidden");
+  $("cf-loading").classList.remove("hidden");
+  $("cf-loading").textContent = "⏳ Descargando foto ligera...";
+  $("modal-conteo-foto").classList.remove("hidden");
+
+  try {
+    let b64 = state.conteoFotoCache[rowId];
+    if (!b64) {
+      const res = await safeSelect("conteo_activo_sucursales", `select=foto_b64&id=eq.${Number(rowId)}&limit=1`);
+      b64 = res && res[0] && res[0].foto_b64 ? String(res[0].foto_b64) : "";
+      if (b64) state.conteoFotoCache[rowId] = b64;
+    }
+    if (!b64) {
+      $("cf-loading").textContent = "⚠ No se encontró la foto (es posible que el conteo ya haya sido cerrado).";
+      return;
+    }
+    $("cf-img").src = b64;
+    $("cf-loading").classList.add("hidden");
+    $("cf-img").classList.remove("hidden");
+  } catch (err) {
+    $("cf-loading").textContent = `⚠ Error al cargar foto: ${err.message}`;
+  }
 }
 
 function renderConteoVivoAdmin() {
@@ -1151,9 +1231,12 @@ function renderConteoVivoAdmin() {
       const difCls = it.estatus === "FALTANTE" ? "dif-neg" : it.estatus === "SOBRANTE" ? "dif-pos" : esNuevo ? "dif-pos" : "dif-ok";
       const zonaTxt = [it.zona, it.localizacion].filter(Boolean).join(" · ") || "—";
       const horaTxt = String(it.actualizado || "").slice(11, 19) || it.actualizado;
+      const fotoBtnHtml = it.tiene_foto && it.foto_row_id
+        ? `<button type="button" class="btn btn-cyan btn-xs" title="Ver foto enviada por empleado" data-foto-cv-idx="${idx}">📷 Foto</button>`
+        : "";
       const accionHtml = esNuevo
-        ? `<button type="button" class="btn btn-accent btn-xs" data-add-cv-idx="${idx}">➕ Agregar</button>`
-        : `<span style="color:#64748b;font-size:11.5px;">✔ Registrado</span>`;
+        ? `<div class="inv-actions">${fotoBtnHtml}<button type="button" class="btn btn-accent btn-xs" data-add-cv-idx="${idx}">➕ Agregar</button></div>`
+        : `<div class="inv-actions">${fotoBtnHtml}<span style="color:#64748b;font-size:11.5px;">✔ Registrado</span></div>`;
       return `<tr>
         <td><code>${esc(it.codigo)}</code></td>
         <td><b>${esc(it.nombre)}</b>${esNuevo ? ` <span class="badge badge-warn">⚠ No registrado</span>` : ""}</td>
@@ -1168,6 +1251,14 @@ function renderConteoVivoAdmin() {
       </tr>`;
     })
     .join("");
+
+  tbody.querySelectorAll("button[data-foto-cv-idx]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const it = ev.detalle[Number(btn.dataset.fotoCvIdx)];
+      if (!it || !it.foto_row_id) return;
+      openConteoFotoModal(it.foto_row_id, it.nombre, it.codigo, it.usuario);
+    });
+  });
 
   tbody.querySelectorAll("button[data-add-cv-idx]").forEach((btn) => {
     btn.addEventListener("click", () => {
@@ -1289,6 +1380,7 @@ async function aprobarConteoVivo(actualizarInventario = true) {
 
     // Vaciar tabla activa de esa sucursal para dejarla limpia para el siguiente conteo
     await window.sivenClient.delete("conteo_activo_sucursales", `sucursal_id=eq.${sid}`);
+    state.conteoFotoCache = {};
 
     toast(
       actualizarInventario
@@ -1313,6 +1405,7 @@ async function vaciarConteoVivo() {
   }
   try {
     await window.sivenClient.delete("conteo_activo_sucursales", `sucursal_id=eq.${sid}`);
+    state.conteoFotoCache = {};
     toast("🗑 Tabla de conteo vaciada sin alterar el inventario.");
     await fetchActiveCountOnly(false);
   } catch (err) {

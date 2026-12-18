@@ -541,33 +541,47 @@ class SivenSupabaseClient {
     const pad = (n) => String(n).padStart(2, "0");
     const ahora = `${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())} ${pad(now.getHours())}:${pad(now.getMinutes())}:${pad(now.getSeconds())}`;
 
+    const empUsrUpper = String(emp.usuario || "EMPLEADO").trim().toUpperCase().slice(0, 80);
+
     if (Array.isArray(deletedCodes) && deletedCodes.length > 0) {
       for (const codDel of deletedCodes) {
         await this.request(
-          `conteo_activo_sucursales?sucursal_id=eq.${emp.sucursal_id}&codigo_barras=eq.${encodeURIComponent(codDel)}`,
+          `conteo_activo_sucursales?sucursal_id=eq.${emp.sucursal_id}&codigo_barras=eq.${encodeURIComponent(codDel)}&usuario=eq.${encodeURIComponent(empUsrUpper)}`,
           { method: "DELETE", forceAnon: true }
         );
       }
     }
 
     if (Array.isArray(itemsDelta) && itemsDelta.length > 0) {
-      const rows = itemsDelta.map((it) => ({
-        sucursal_id: emp.sucursal_id,
-        codigo_barras: String(it.codigo || "").trim(),
-        nombre: String(it.nombre || it.codigo || "").slice(0, 220),
-        localizacion: String(it.localizacion || "").slice(0, 200),
-        zona: String(zona || "Conteo General").slice(0, 150),
-        cantidad_contada: Math.round(Number(it.cantidad || 0) * 1000) / 1000,
-        usuario: String(emp.usuario || "EMPLEADO").toUpperCase().slice(0, 80),
-        notas: String(notas || "").slice(0, 400),
-        ultima_actualizacion: ahora
-      }));
-      await this.request("conteo_activo_sucursales?on_conflict=sucursal_id,codigo_barras", {
-        method: "POST",
-        forceAnon: true,
-        headers: { Prefer: "resolution=merge-duplicates,return=minimal" },
-        body: rows
-      });
+      const rows = itemsDelta
+        .filter((it) => Number(it.cantidad || 0) > 0)
+        .map((it) => {
+          const fotoClean = typeof it.foto_b64 === "string" && it.foto_b64.length <= 95000 ? it.foto_b64 : "";
+          const rowObj = {
+            sucursal_id: emp.sucursal_id,
+            codigo_barras: String(it.codigo || "").trim(),
+            nombre: String(it.nombre || it.codigo || "").slice(0, 220),
+            localizacion: String(it.localizacion || "").slice(0, 200),
+            zona: String(zona || "Conteo General").slice(0, 150),
+            cantidad_contada: Math.round(Number(it.cantidad || 0) * 1000) / 1000,
+            usuario: empUsrUpper,
+            notas: String(notas || "").slice(0, 400),
+            ultima_actualizacion: ahora
+          };
+          if (fotoClean) {
+            rowObj.foto_b64 = fotoClean;
+            rowObj.tiene_foto = true;
+          }
+          return rowObj;
+        });
+      if (rows.length > 0) {
+        await this.request("conteo_activo_sucursales?on_conflict=sucursal_id,codigo_barras,usuario", {
+          method: "POST",
+          forceAnon: true,
+          headers: { Prefer: "resolution=merge-duplicates,return=minimal" },
+          body: rows
+        });
+      }
     }
 
     return {

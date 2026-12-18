@@ -29,6 +29,7 @@ window.SivenConteoMovil = (function () {
     lastScannedRaw: "",
     lastScannedAt: 0,
     pendingItem: null, // Producto recién escaneado esperando pulsar "✔ Aceptar" para agregarse a la lista
+    pendingPhotoB64: "", // Miniatura JPEG comprimida (~25 KB) solo para productos NO registrados
     autoSyncTimer: null,
     autoSyncInFlight: false,
     autoSyncQueued: false,
@@ -105,10 +106,16 @@ window.SivenConteoMovil = (function () {
 
   function saveDraft() {
     try {
+      const lightCounts = {};
+      for (const [k, v] of Object.entries(st.counts || {})) {
+        if (!v) continue;
+        const { foto_b64: _omitFoto, ...rest } = v;
+        lightCounts[k] = rest;
+      }
       localStorage.setItem(
         draftStorageKey(),
         JSON.stringify({
-          counts: st.counts,
+          counts: lightCounts,
           deletedCodes: st.deletedCodes,
           depto: $("emp-sel-depto") ? $("emp-sel-depto").value : "Conteo General",
           pasillo: $("emp-inp-pasillo") ? $("emp-inp-pasillo").value : "",
@@ -201,16 +208,21 @@ window.SivenConteoMovil = (function () {
     const cod = String(prodObj.codigo_barras || prodObj.codigo || "").trim();
     if (!cod) return;
     const prev = st.counts[cod];
-    const nuevaCant = Math.max(0, Math.round(((prev ? Number(prev.cantidad) : 0) + Number(deltaQty || 1)) * 1000) / 1000);
+    const nuevaCant = Math.max(0.001, Math.round(((prev ? Number(prev.cantidad) : 0) + Number(deltaQty || 1)) * 1000) / 1000);
     st.deletedCodes = st.deletedCodes.filter((c) => c !== cod);
+    const fotoNueva = typeof prodObj.foto_b64 === "string" && prodObj.foto_b64 ? prodObj.foto_b64 : "";
+    const fotoFinal = fotoNueva || (prev && prev.foto_b64) || "";
 
     st.counts[cod] = {
       codigo: cod,
       nombre: prodObj.nombre || (prev && prev.nombre) || cod,
       localizacion: prodObj.localizacion || (prev && prev.localizacion) || "",
       departamento: prodObj.departamento || (prev && prev.departamento) || "",
+      es_granel: Boolean(prodObj.es_granel || (prev && prev.es_granel)),
       cantidad: nuevaCant,
       no_en_catalogo: Boolean(prodObj.no_en_catalogo || (prev && prev.no_en_catalogo)),
+      tiene_foto: Boolean(fotoFinal || (prev && prev.tiene_foto)),
+      foto_b64: fotoFinal,
       synced: Boolean(prev && prev.synced),
       dirty: true,
       actualizado_en: Date.now()
@@ -228,8 +240,13 @@ window.SivenConteoMovil = (function () {
     if (Number.isNaN(parsed) || parsed < 0) return;
     const n = Math.round(parsed * 1000) / 1000;
 
-    if (n <= 0 && allowZeroDelete) {
-      removeItemFromCount(cod, false);
+    if (n <= 0) {
+      if (allowZeroDelete) {
+        removeItemFromCount(cod, false);
+      } else {
+        removeItemFromCount(cod, true);
+      }
+      renderCountUI();
       return;
     }
 
@@ -254,6 +271,91 @@ window.SivenConteoMovil = (function () {
     saveDraft();
     renderCountUI();
     scheduleInstantCloudSync();
+  }
+
+  // ==================== CAPTURA Y COMPRESIÓN ULTRALIGERA DE FOTO (~20-35 KB) ====================
+  function compressImageElementToDataUrl(imgSource, srcW, srcH) {
+    const canvas = document.createElement("canvas");
+    const ctx = canvas.getContext("2d");
+    const encodeAt = (maxSide, quality) => {
+      const scale = Math.min(1, maxSide / Math.max(srcW || 1, srcH || 1));
+      const w = Math.max(1, Math.round((srcW || 1) * scale));
+      const h = Math.max(1, Math.round((srcH || 1) * scale));
+      canvas.width = w;
+      canvas.height = h;
+      ctx.drawImage(imgSource, 0, 0, w, h);
+      return canvas.toDataURL("image/jpeg", quality);
+    };
+    let out = encodeAt(480, 0.62);
+    if (out.length > 75000) out = encodeAt(380, 0.5);
+    if (out.length > 90000) out = encodeAt(320, 0.42);
+    return out.length <= 95000 ? out : "";
+  }
+
+  function setPendingPhotoPreview(dataUrl) {
+    st.pendingPhotoB64 = dataUrl || "";
+    const box = $("emp-last-photo-preview-box");
+    const img = $("img-last-unreg-preview");
+    const meta = $("lbl-last-unreg-photo-meta");
+    const btn = $("btn-last-unreg-photo");
+    if (!box || !img || !meta) return;
+    if (st.pendingPhotoB64) {
+      img.src = st.pendingPhotoB64;
+      const kb = Math.max(1, Math.round((st.pendingPhotoB64.length * 0.75) / 1024));
+      meta.textContent = `Foto comprimida lista (${kb} KB)`;
+      box.classList.remove("hidden");
+      if (btn) btn.textContent = "🔄 Tomar otra foto";
+    } else {
+      img.removeAttribute("src");
+      box.classList.add("hidden");
+      if (btn) btn.textContent = "📷 Tomar Foto (Opcional · ~25 KB)";
+    }
+  }
+
+  function handleUnregPhotoButtonClick() {
+    // Si la cámara del escáner ya está activa en vivo, capturar frame directo sin interrumpir ni reiniciar la cámara
+    const video = $("emp-scanner-video");
+    if (st.camActive && st.camStream && video && !video.classList.contains("hidden") && video.readyState >= 2 && video.videoWidth > 0) {
+      try {
+        const dataUrl = compressImageElementToDataUrl(video, video.videoWidth, video.videoHeight);
+        if (dataUrl) {
+          setPendingPhotoPreview(dataUrl);
+          playBeep(true);
+          notify("📷 Foto capturada y comprimida.");
+          ensureVideoPlaying();
+          return;
+        }
+      } catch (_e) {}
+    }
+    // Respaldo: abrir cámara nativa del teléfono (iOS o si el escáner no estaba abierto)
+    const inp = $("inp-last-unreg-photo");
+    if (inp) {
+      inp.value = "";
+      inp.click();
+    }
+  }
+
+  function handleUnregPhotoFileSelected(file) {
+    if (!file) return;
+    const reader = new FileReader();
+    reader.onload = () => {
+      const img = new Image();
+      img.onload = () => {
+        try {
+          const dataUrl = compressImageElementToDataUrl(img, img.naturalWidth || img.width, img.naturalHeight || img.height);
+          if (dataUrl) {
+            setPendingPhotoPreview(dataUrl);
+            notify("📷 Foto lista y comprimida.");
+          } else {
+            notify("⚠ No se pudo comprimir la foto.");
+          }
+        } catch (_e) {
+          notify("⚠ Error al procesar la foto.");
+        }
+      };
+      img.src = reader.result;
+    };
+    reader.readAsDataURL(file);
   }
 
   // ==================== RECUADRO INLINE DE CANTIDAD + BOTÓN ACEPTAR ====================
@@ -286,8 +388,10 @@ window.SivenConteoMovil = (function () {
         const prevNom = prevEntry ? String(prevEntry.nombre || "").trim() : "";
         const tieneDescReal = prevNom && prevNom !== cod && !/^\[sin registrar\]/i.test(prevNom);
         unregInp.value = tieneDescReal ? prevNom : "";
+        setPendingPhotoPreview((prevEntry && prevEntry.foto_b64) || "");
       } else {
         unregInp.value = "";
+        setPendingPhotoPreview("");
       }
     }
 
@@ -314,6 +418,7 @@ window.SivenConteoMovil = (function () {
     const unregInp = $("inp-last-unreg-desc");
     if (unregWrap) unregWrap.classList.add("hidden");
     if (unregInp) unregInp.value = "";
+    setPendingPhotoPreview("");
     const pill = $("emp-scanner-pill");
     if (pill && st.camActive) {
       pill.textContent = "📷 Cámara activa — apunta al siguiente código";
@@ -358,6 +463,10 @@ window.SivenConteoMovil = (function () {
         item.nombre = prevNom;
       } else {
         item.nombre = `[Sin registrar] ${cod}`;
+      }
+      if (st.pendingPhotoB64) {
+        item.foto_b64 = st.pendingPhotoB64;
+        item.tiene_foto = true;
       }
     }
     // Ocultar recuadro antes de re-renderizar y agregar a la lista
@@ -481,13 +590,13 @@ window.SivenConteoMovil = (function () {
             <div style="font-weight:800;font-size:12.5px;color:#071525;">${esc(it.nombre)}</div>
             <div style="font-size:11px;color:#64748b;">
               <code>${esc(it.codigo)}</code>${it.localizacion ? ` · 📍 ${esc(it.localizacion)}` : ""}
-              ${it.no_en_catalogo ? ` · <span class="badge badge-warn">Nuevo</span>` : ""}
+              ${it.no_en_catalogo ? ` · <span class="badge badge-warn">Nuevo</span>` : ""}${it.tiene_foto ? ` · <span class="badge badge-navy">📷 Foto</span>` : ""}
             </div>
           </td>
           <td style="white-space:nowrap;">
             <div class="count-item-controls">
               <button type="button" class="mini-step-btn" style="background:#fee2e2;color:#991b1b;" data-c-minus="${esc(it.codigo)}">−</button>
-              <input type="number" step="0.001" min="0" class="emp-qty-edit" data-c-input="${esc(it.codigo)}" value="${it.cantidad}" aria-label="Cantidad contada" />
+              <input type="number" step="0.001" min="0.001" class="emp-qty-edit" data-c-input="${esc(it.codigo)}" value="${it.cantidad}" aria-label="Cantidad contada" />
               <button type="button" class="mini-step-btn" style="background:#dcfce7;color:#166534;" data-c-plus="${esc(it.codigo)}">+</button>
             </div>
           </td>
@@ -503,7 +612,12 @@ window.SivenConteoMovil = (function () {
       b.addEventListener("click", () => {
         const c = b.dataset.cMinus;
         if (st.counts[c]) {
-          setExactCount(c, Math.max(0, Number(st.counts[c].cantidad) - 1), false);
+          const curQ = Number(st.counts[c].cantidad || 0);
+          if (curQ <= 1) {
+            removeItemFromCount(c, true);
+          } else {
+            setExactCount(c, Math.max(1, curQ - 1), false);
+          }
         }
       });
     });
@@ -743,9 +857,15 @@ window.SivenConteoMovil = (function () {
       await window.sivenClient.saveActiveCountIncremental(zona, notas, itemsDelta, deletedCodes);
       for (const it of itemsDelta) {
         const cur = st.counts[it.codigo];
-        if (cur && Number(cur.cantidad || 0) === sentQtyMap[it.codigo]) {
-          cur.synced = true;
-          cur.dirty = false;
+        if (cur) {
+          if (it.foto_b64) {
+            cur.tiene_foto = true;
+            cur.foto_b64 = "";
+          }
+          if (Number(cur.cantidad || 0) === sentQtyMap[it.codigo]) {
+            cur.synced = true;
+            cur.dirty = false;
+          }
         }
       }
       st.deletedCodes = st.deletedCodes.filter((c) => !deletedCodes.includes(c));
@@ -890,6 +1010,12 @@ window.SivenConteoMovil = (function () {
         acceptPendingItem();
       }
     });
+    $("btn-last-unreg-photo").addEventListener("click", handleUnregPhotoButtonClick);
+    $("inp-last-unreg-photo").addEventListener("change", (e) => {
+      const f = e.target && e.target.files && e.target.files[0];
+      if (f) handleUnregPhotoFileSelected(f);
+    });
+    $("btn-last-unreg-photo-clear").addEventListener("click", () => setPendingPhotoPreview(""));
     $("inp-last-unreg-desc").addEventListener("focus", () => ensureVideoPlaying());
     $("inp-last-unreg-desc").addEventListener("keydown", (e) => {
       if (e.key === "Enter") {

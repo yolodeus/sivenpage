@@ -68,6 +68,14 @@ const state = {
   resurtidoInvMap: {},
   resurtidoTimer: null,
   resPickItem: null,
+  cvPage: 0,
+  resPage: 0,
+  abPage: 0,
+  farmPage: 0,
+  scanCandCode: "",
+  scanCandHits: 0,
+  scanCandAt: 0,
+  manualCodeCallback: null,
   liveConteoTimer: null,
   liveTimer: null,
   deferredInstallPrompt: null,
@@ -1488,6 +1496,76 @@ function findLoadedProductById(id) {
   );
 }
 
+function computeVisiblePageItems(curPage, totalPages) {
+  const tp = Math.max(1, Number(totalPages || 1));
+  const cur = Math.max(0, Math.min(tp - 1, Number(curPage || 0)));
+  if (tp <= 7) {
+    return Array.from({ length: tp }, (_, i) => i);
+  }
+  const set = new Set([0, tp - 1, cur, cur - 1, cur + 1]);
+  if (cur <= 2) { set.add(1); set.add(2); set.add(3); }
+  if (cur >= tp - 3) { set.add(tp - 2); set.add(tp - 3); set.add(tp - 4); }
+  const sorted = Array.from(set).filter((x) => x >= 0 && x < tp).sort((a, b) => a - b);
+  const out = [];
+  for (let i = 0; i < sorted.length; i++) {
+    if (i > 0 && sorted[i] - sorted[i - 1] > 1) out.push("...");
+    out.push(sorted[i]);
+  }
+  return out;
+}
+
+function renderPagerNumbersInto(containerEl, curPage, totalPages, onGoPage) {
+  if (!containerEl) return;
+  const items = computeVisiblePageItems(curPage, totalPages);
+  if (totalPages <= 1) {
+    containerEl.innerHTML = "";
+    return;
+  }
+  containerEl.innerHTML = items
+    .map((it) =>
+      it === "..."
+        ? `<span class="pager-ellipsis">…</span>`
+        : `<button type="button" class="pager-num-btn${it === curPage ? " active" : ""}" data-go-page="${it}">${it + 1}</button>`
+    )
+    .join("");
+  containerEl.querySelectorAll("button[data-go-page]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const target = Number(btn.dataset.goPage);
+      if (target !== curPage) onGoPage(target);
+    });
+  });
+}
+
+function renderClientPager(barId, totalRows, curPage, onGoPage, pageSize = INV_PAGE_SIZE) {
+  const bar = $(barId);
+  if (!bar) return { page: 0, start: 0, end: totalRows };
+  const totalPages = Math.max(1, Math.ceil(totalRows / pageSize));
+  const safePage = Math.max(0, Math.min(totalPages - 1, Number(curPage || 0)));
+  const start = safePage * pageSize;
+  const end = Math.min(totalRows, start + pageSize);
+
+  if (totalRows <= pageSize) {
+    bar.classList.add("hidden");
+    bar.innerHTML = "";
+    return { page: 0, start: 0, end: totalRows };
+  }
+
+  bar.classList.remove("hidden");
+  bar.innerHTML = `
+    <button type="button" class="btn btn-soft btn-sm" data-cp-prev ${safePage <= 0 ? "disabled" : ""}>◀ Anterior</button>
+    <div class="pager-pages" data-cp-nums></div>
+    <span class="inv-pager-info">Mostrando ${start + 1}–${end} de ${totalRows.toLocaleString("es-MX")} · Pág. ${safePage + 1}/${totalPages}</span>
+    <button type="button" class="btn btn-soft btn-sm" data-cp-next ${safePage >= totalPages - 1 ? "disabled" : ""}>Siguiente ▶</button>
+  `;
+  const btnP = bar.querySelector("[data-cp-prev]");
+  const btnN = bar.querySelector("[data-cp-next]");
+  const nums = bar.querySelector("[data-cp-nums]");
+  if (btnP) btnP.addEventListener("click", () => { if (safePage > 0) onGoPage(safePage - 1); });
+  if (btnN) btnN.addEventListener("click", () => { if (safePage < totalPages - 1) onGoPage(safePage + 1); });
+  renderPagerNumbersInto(nums, safePage, totalPages, onGoPage);
+  return { page: safePage, start, end };
+}
+
 function renderInventario() {
   const qRaw = ($("inp-busq-inv") ? $("inp-busq-inv").value : "").trim();
   const filtro = $("sel-filtro-inv") ? $("sel-filtro-inv").value : "TODOS";
@@ -1508,7 +1586,10 @@ function renderInventario() {
         ? `🔍 Búsqueda en nube "${qRaw}": mostrando ${startIdx}–${endIdx}${totLabel}`
         : `🔍 Sin coincidencias en Supabase para "${qRaw}"`;
     } else if (filtro === "BAJO") {
-      stTxt.textContent = `⚠ Mostrando hasta ${INV_PAGE_SIZE} artículos con stock bajo (consulta ligera en nube)`;
+      const totLabel = total !== null ? ` de ${total.toLocaleString("es-MX")}` : "";
+      stTxt.textContent = rows.length
+        ? `⚠ Stock bajo en nube: mostrando ${startIdx}–${endIdx}${totLabel} (20 por vista)`
+        : "⚠ Sin artículos con stock bajo en esta vista.";
     } else if (filtro === "AGOTADO") {
       const totLabel = total !== null ? ` de ${total.toLocaleString("es-MX")}` : "";
       stTxt.textContent = `🔴 Agotados en nube: mostrando ${startIdx}–${endIdx}${totLabel}`;
@@ -1523,6 +1604,7 @@ function renderInventario() {
   const btnPrev = $("btn-inv-prev");
   const btnNext = $("btn-inv-next");
   const pagerInfo = $("inv-pager-info");
+  const pagesBox = $("inv-pager-pages");
   const totalPages = total !== null ? Math.max(1, Math.ceil(total / INV_PAGE_SIZE)) : null;
   if (btnPrev) btnPrev.disabled = page <= 0;
   if (btnNext) {
@@ -1532,6 +1614,11 @@ function renderInventario() {
     pagerInfo.textContent = totalPages !== null
       ? `Página ${page + 1} de ${totalPages.toLocaleString("es-MX")}`
       : `Página ${page + 1}`;
+  }
+  if (pagesBox) {
+    renderPagerNumbersInto(pagesBox, page, totalPages || (page + (rows.length >= INV_PAGE_SIZE ? 2 : 1)), (pIdx) => {
+      fetchInventarioCloud(pIdx);
+    });
   }
 
   const tbody = $("tbody-inv");
@@ -1601,17 +1688,29 @@ async function fetchActiveCountOnly(showToastMsg = false, silentStatus = false) 
 
   try {
     // 1. Consulta ULTRA LIGERA: solo los productos contados (NUNCA descarga foto_b64 cada 5s)
+    // Usa window.sivenClient.select directamente (sin tragar errores) para que el respaldo funcione
+    // si este Supabase aún no tiene la columna `modo` o `tiene_foto`, o falta recargar el esquema.
     let rows = [];
     try {
-      rows = await safeSelect(
+      const resModo = await window.sivenClient.select(
         "conteo_activo_sucursales",
-        `select=id,sucursal_id,codigo_barras,nombre,localizacion,zona,cantidad_contada,usuario,notas,ultima_actualizacion,tiene_foto,modo&sucursal_id=eq.${sid}&or=(modo.eq.CONTEO,modo.is.null)&order=ultima_actualizacion.desc&limit=1000`
+        `select=id,sucursal_id,codigo_barras,nombre,localizacion,zona,cantidad_contada,usuario,notas,ultima_actualizacion,tiene_foto,modo&sucursal_id=eq.${sid}&or=(modo.is.null,modo.neq.RESURTIDO)&order=ultima_actualizacion.desc&limit=1000`
       );
+      rows = Array.isArray(resModo) ? resModo : [];
     } catch (_eModo) {
-      rows = await safeSelect(
-        "conteo_activo_sucursales",
-        `select=id,sucursal_id,codigo_barras,nombre,localizacion,zona,cantidad_contada,usuario,notas,ultima_actualizacion,tiene_foto&sucursal_id=eq.${sid}&order=ultima_actualizacion.desc&limit=1000`
-      );
+      try {
+        const resFoto = await window.sivenClient.select(
+          "conteo_activo_sucursales",
+          `select=id,sucursal_id,codigo_barras,nombre,localizacion,zona,cantidad_contada,usuario,notas,ultima_actualizacion,tiene_foto&sucursal_id=eq.${sid}&order=ultima_actualizacion.desc&limit=1000`
+        );
+        rows = Array.isArray(resFoto) ? resFoto : [];
+      } catch (_eFoto) {
+        const resBase = await window.sivenClient.select(
+          "conteo_activo_sucursales",
+          `select=id,sucursal_id,codigo_barras,nombre,localizacion,zona,cantidad_contada,usuario,notas,ultima_actualizacion&sucursal_id=eq.${sid}&order=ultima_actualizacion.desc&limit=1000`
+        );
+        rows = Array.isArray(resBase) ? resBase : [];
+      }
     }
     state.conteoVivoRows = rows;
 
@@ -1804,6 +1903,7 @@ function renderConteoVivoAdmin() {
   $("btn-cv-vaciar").disabled = !hasRows;
 
   if (!hasRows) {
+    renderClientPager("cv-pager-bar", 0, 0, () => {});
     const sid = getActiveCountBranchId();
     const nomSuc = sid ? sucursalName(sid) : "esta sucursal";
     tbody.innerHTML = `<tr><td colspan="10" class="empty-state">⚪ La tabla de conteo de <b>${esc(nomSuc)}</b> está vacía.<br>En cuanto tus empleados escaneen productos en su celular, aparecerán aquí <b>automáticamente al instante</b> comparados contra el sistema.</td></tr>`;
@@ -1811,8 +1911,16 @@ function renderConteoVivoAdmin() {
   }
 
   const sid = getActiveCountBranchId();
-  tbody.innerHTML = ev.detalle
-    .map((it, idx) => {
+  const cvPg = renderClientPager("cv-pager-bar", ev.detalle.length, state.cvPage, (p) => {
+    state.cvPage = p;
+    renderConteoVivoAdmin();
+  });
+  state.cvPage = cvPg.page;
+  const cvSlice = ev.detalle.slice(cvPg.start, cvPg.end);
+
+  tbody.innerHTML = cvSlice
+    .map((it, relIdx) => {
+      const idx = cvPg.start + relIdx;
       const esNuevo = it.estatus === "NO_EN_CATALOGO";
       const difCls = it.estatus === "FALTANTE" ? "dif-neg" : it.estatus === "SOBRANTE" ? "dif-pos" : esNuevo ? "dif-pos" : "dif-ok";
       const zonaTxt = [it.zona, it.localizacion].filter(Boolean).join(" · ") || "—";
@@ -2065,13 +2173,20 @@ async function fetchResurtidoOnly(showToastMsg = false, silentStatus = false) {
   if (stLbl && !silentStatus) stLbl.textContent = "⏳ Consultando pedidos recibidos...";
   try {
     let rows = [];
+    let faltaModo = false;
     try {
-      rows = await safeSelect(
+      const resM = await window.sivenClient.select(
         "conteo_activo_sucursales",
         `select=id,sucursal_id,codigo_barras,nombre,localizacion,zona,cantidad_contada,usuario,notas,ultima_actualizacion,tiene_foto,modo&sucursal_id=eq.${sid}&modo=eq.RESURTIDO&order=ultima_actualizacion.desc&limit=1000`
       );
-    } catch (_eM) {
-      rows = [];
+      rows = Array.isArray(resM) ? resM : [];
+    } catch (eM) {
+      if (/modo|42703/i.test(String((eM && eM.message) || ""))) {
+        faltaModo = true;
+        rows = [];
+      } else {
+        throw eM;
+      }
     }
     state.resurtidoRows = rows;
 
@@ -2098,11 +2213,15 @@ async function fetchResurtidoOnly(showToastMsg = false, silentStatus = false) {
     renderResurtidoAdmin();
 
     if (stLbl) {
-      const huboFin = rows.some((r) => String(r.notas || "").includes("[FINALIZADO]"));
-      const tagFin = huboFin ? " · ✅ RECEPCIÓN FINALIZADA POR EMPLEADO" : "";
-      stLbl.textContent = rows.length
-        ? `🚚 ${rows.length} registro(s) en recepción${tagFin} · ${new Date().toLocaleTimeString("es-MX")}`
-        : `⚪ Sin productos en recepción · ${new Date().toLocaleTimeString("es-MX")}`;
+      if (faltaModo) {
+        stLbl.textContent = "⚠ Abre SIVEN PC (v2.20.3+) una vez para activar automáticamente Recibir Pedido en este Supabase.";
+      } else {
+        const huboFin = rows.some((r) => String(r.notas || "").includes("[FINALIZADO]"));
+        const tagFin = huboFin ? " · ✅ RECEPCIÓN FINALIZADA POR EMPLEADO" : "";
+        stLbl.textContent = rows.length
+          ? `🚚 ${rows.length} registro(s) en recepción${tagFin} · ${new Date().toLocaleTimeString("es-MX")}`
+          : `⚪ Sin productos en recepción · ${new Date().toLocaleTimeString("es-MX")}`;
+      }
     }
     if (showToastMsg) {
       toast(rows.length ? `🔄 Recepción actualizada (${rows.length} registros).` : "Sin productos pendientes de resurtido.");
@@ -2212,15 +2331,24 @@ function renderResurtidoAdmin() {
   $("btn-res-vaciar").disabled = !hasRows;
 
   if (!hasRows) {
+    renderClientPager("res-pager-bar", 0, 0, () => {});
     const sid = getActiveResurtidoBranchId();
     const nomSuc = sid ? sucursalName(sid) : "esta sucursal";
     tbody.innerHTML = `<tr><td colspan="9" class="empty-state">⚪ No hay mercancía en recepción para <b>${esc(nomSuc)}</b>.<br>Escanea arriba los productos que llegaron del distribuidor (o pídele a tus empleados que usen <b>🚚 Recibir Pedido</b>) y al finalizar se <b>SUMARÁN</b> al stock actual.</td></tr>`;
     return;
   }
 
+  const resPg = renderClientPager("res-pager-bar", ev.detalle.length, state.resPage, (p) => {
+    state.resPage = p;
+    renderResurtidoAdmin();
+  });
+  state.resPage = resPg.page;
+  const resSlice = ev.detalle.slice(resPg.start, resPg.end);
+
   const sid = getActiveResurtidoBranchId();
-  tbody.innerHTML = ev.detalle
-    .map((it, idx) => {
+  tbody.innerHTML = resSlice
+    .map((it, relIdx) => {
+      const idx = resPg.start + relIdx;
       const horaTxt = String(it.actualizado || "").slice(11, 19) || it.actualizado;
       const fotoBtn = it.tiene_foto && it.foto_row_id
         ? `<button type="button" class="btn btn-cyan btn-xs" title="Ver foto" data-res-foto="${idx}">📷</button>`
@@ -2746,7 +2874,9 @@ function renderFarmacia() {
   const q = $("inp-busq-farm").value.trim().toLowerCase();
   const thead = $("thead-farm");
   const tbody = $("tbody-farm");
-  const itemsFarm = (state.farmaciaInvCache.length ? state.farmaciaInvCache : state.invPageRows).filter((it) => sucursalGiro(it.sucursal_id) === "Farmacia");
+  const itemsFarm = (state.farmaciaInvCache.length ? state.farmaciaInvCache : state.invPageRows).filter(
+    (it) => sucursalGiro(it.sucursal_id) === "Farmacia"
+  );
 
   if (vista === "vigencias") {
     thead.innerHTML = `<tr><th>Sucursal</th><th>Estante</th><th>Medicamento</th><th>Lote</th><th>Caducidad</th><th class="num">Días</th><th>Estatus</th></tr>`;
@@ -2755,40 +2885,52 @@ function renderFarmacia() {
       .filter((x) => x.cad.estatus !== "SIN_FECHA")
       .filter((x) => !q || `${x.it.nombre} ${x.it.localizacion} ${x.cad.lote}`.toLowerCase().includes(q))
       .sort((a, b) => a.cad.dias - b.cad.dias);
-
-    tbody.innerHTML = rows.length
-      ? rows.map(({ it, cad }) => {
+    const pg = renderClientPager("farm-pager-bar", rows.length, state.farmPage, (p) => { state.farmPage = p; renderFarmacia(); });
+    state.farmPage = pg.page;
+    const vis = rows.slice(pg.start, pg.end);
+    tbody.innerHTML = vis.length
+      ? vis.map(({ it, cad }) => {
           const b = cad.estatus === "CADUCADO" ? "badge-danger" : cad.estatus === "PROX_30" ? "badge-warn" : "badge-ok";
-          return `<tr>
-            <td>${esc(sucursalName(it.sucursal_id))}</td>
-            <td>${esc(it.localizacion || "—")}</td>
-            <td><b>${esc(it.nombre)}</b></td>
-            <td>${esc(cad.lote)}</td>
-            <td>${esc(cad.fecha)}</td>
-            <td class="num">${cad.dias}</td>
-            <td><span class="badge ${b}">${cad.estatus}</span></td>
-          </tr>`;
+          return `<tr><td>${esc(sucursalName(it.sucursal_id))}</td><td>${esc(it.localizacion || "—")}</td><td><b>${esc(it.nombre)}</b></td><td>${esc(cad.lote)}</td><td>${esc(cad.fecha)}</td><td class="num">${cad.dias}</td><td><span class="badge ${b}">${cad.estatus}</span></td></tr>`;
         }).join("")
-      : `<tr><td colspan="7" class="empty-state">Sin caducidades registradas en Farmacia.</td></tr>`;
-  } else if (vista === "controlados") {
-    thead.innerHTML = `<tr><th>Sucursal</th><th>Estante</th><th>Código</th><th>Medicamento (Receta)</th><th class="num">Stock</th><th class="num">Precio</th></tr>`;
-    const rows = itemsFarm.filter((it) => it.requiere_receta && (!q || `${it.nombre} ${it.codigo_barras}`.toLowerCase().includes(q)));
-    tbody.innerHTML = rows.length
-      ? rows.map((it) => `<tr><td>${esc(sucursalName(it.sucursal_id))}</td><td>${esc(it.localizacion || "—")}</td><td>${esc(it.codigo_barras)}</td><td><b>${esc(it.nombre)}</b></td><td class="num">${Number(it.existencia || 0)}</td><td class="num">${money(it.precio_venta)}</td></tr>`).join("")
-      : `<tr><td colspan="6" class="empty-state">Sin medicamentos marcados con receta.</td></tr>`;
-  } else if (vista === "recetas") {
-    thead.innerHTML = `<tr><th>Sucursal</th><th>Tipo</th><th>Folio</th><th>Fecha</th><th>Paciente</th><th>Médico / Cédula</th></tr>`;
-    const rows = state.recetas.filter((r) => !q || `${r.folio} ${r.paciente_nombre} ${r.medico_nombre}`.toLowerCase().includes(q));
-    tbody.innerHTML = rows.length
-      ? rows.map((r) => `<tr><td>${esc(sucursalName(r.sucursal_id))}</td><td><span class="badge badge-navy">${esc(r.tipo_registro)}</span></td><td>${esc(r.folio)}</td><td>${esc(r.fecha_iso)}</td><td><b>${esc(r.paciente_nombre)}</b></td><td>${esc(r.medico_nombre)} (${esc(r.medico_cedula || "—")})</td></tr>`).join("")
-      : `<tr><td colspan="6" class="empty-state">Sin recetas sincronizadas.</td></tr>`;
-  } else {
-    thead.innerHTML = `<tr><th>Sucursal</th><th>ID Exp.</th><th>Paciente</th><th>Teléfono</th><th>Alergias</th></tr>`;
-    const rows = state.expedientes.filter((e) => !q || `${e.nombre} ${e.telefono} ${e.alergias}`.toLowerCase().includes(q));
-    tbody.innerHTML = rows.length
-      ? rows.map((e) => `<tr><td>${esc(sucursalName(e.sucursal_id))}</td><td>${esc(e.expediente_id)}</td><td><b>${esc(e.nombre)}</b></td><td>${esc(e.telefono || "—")}</td><td>${esc(e.alergias || "Ninguna")}</td></tr>`).join("")
-      : `<tr><td colspan="5" class="empty-state">Sin expedientes clínicos registrados.</td></tr>`;
+      : `<tr><td colspan="7" class="empty-state">Sin lotes con fecha de caducidad registrada.</td></tr>`;
+    return;
   }
+
+  if (vista === "controlados") {
+    thead.innerHTML = `<tr><th>Sucursal</th><th>Código</th><th>Medicamento Controlado</th><th>Estante</th><th class="num">Stock</th><th class="num">Precio</th></tr>`;
+    const rows = itemsFarm
+      .filter((it) => it.requiere_receta)
+      .filter((it) => !q || `${it.nombre} ${it.codigo_barras} ${it.localizacion}`.toLowerCase().includes(q));
+    const pg = renderClientPager("farm-pager-bar", rows.length, state.farmPage, (p) => { state.farmPage = p; renderFarmacia(); });
+    state.farmPage = pg.page;
+    const vis = rows.slice(pg.start, pg.end);
+    tbody.innerHTML = vis.length
+      ? vis.map((it) => `<tr><td>${esc(sucursalName(it.sucursal_id))}</td><td><code>${esc(it.codigo_barras)}</code></td><td><b>${esc(it.nombre)}</b></td><td>${esc(it.localizacion || "—")}</td><td class="num">${Number(it.existencia || 0)}</td><td class="num">${money(it.precio_venta)}</td></tr>`).join("")
+      : `<tr><td colspan="6" class="empty-state">Sin medicamentos marcados con receta.</td></tr>`;
+    return;
+  }
+
+  if (vista === "recetas") {
+    thead.innerHTML = `<tr><th>Sucursal</th><th>Tipo</th><th>Folio</th><th>Fecha</th><th>Paciente</th><th>Médico / Cédula</th></tr>`;
+    const rows = state.recetas.filter((r) => !q || `${r.folio} ${r.paciente_nombre} ${r.medico_nombre} ${r.medico_cedula}`.toLowerCase().includes(q));
+    const pg = renderClientPager("farm-pager-bar", rows.length, state.farmPage, (p) => { state.farmPage = p; renderFarmacia(); });
+    state.farmPage = pg.page;
+    const vis = rows.slice(pg.start, pg.end);
+    tbody.innerHTML = vis.length
+      ? vis.map((r) => `<tr><td>${esc(sucursalName(r.sucursal_id))}</td><td><span class="badge badge-navy">${esc(r.tipo_registro)}</span></td><td><b>${esc(r.folio)}</b></td><td>${esc(String(r.fecha_iso || "").slice(0, 16))}</td><td>${esc(r.paciente_nombre || "—")}</td><td>${esc(r.medico_nombre || "—")} ${r.medico_cedula ? `(${esc(r.medico_cedula)})` : ""}</td></tr>`).join("")
+      : `<tr><td colspan="6" class="empty-state">Sin recetas emitidas o bitácora COESPRIS.</td></tr>`;
+    return;
+  }
+
+  thead.innerHTML = `<tr><th>Sucursal</th><th>Expediente</th><th>Paciente</th><th>Teléfono</th><th>Alergias</th></tr>`;
+  const rows = state.expedientes.filter((e) => !q || `${e.expediente_id} ${e.nombre} ${e.telefono} ${e.alergias}`.toLowerCase().includes(q));
+  const pg = renderClientPager("farm-pager-bar", rows.length, state.farmPage, (p) => { state.farmPage = p; renderFarmacia(); });
+  state.farmPage = pg.page;
+  const vis = rows.slice(pg.start, pg.end);
+  tbody.innerHTML = vis.length
+    ? vis.map((e) => `<tr><td>${esc(sucursalName(e.sucursal_id))}</td><td><b>${esc(e.expediente_id)}</b></td><td>${esc(e.nombre)}</td><td>${esc(e.telefono || "—")}</td><td>${e.alergias ? `<span class="badge badge-danger">${esc(e.alergias)}</span>` : "Ninguna"}</td></tr>`).join("")
+    : `<tr><td colspan="5" class="empty-state">Sin expedientes clínicos registrados.</td></tr>`;
 }
 
 function renderAbarrotes() {
@@ -2796,32 +2938,53 @@ function renderAbarrotes() {
   const q = $("inp-busq-ab").value.trim().toLowerCase();
   const thead = $("thead-ab");
   const tbody = $("tbody-ab");
-  const itemsAb = (state.abarrotesInvCache.length ? state.abarrotesInvCache : state.invPageRows).filter((it) => state.selectedSucursalId > 0 || GIROS_ABARROTES.has(sucursalGiro(it.sucursal_id)));
+  const itemsAb = (state.abarrotesInvCache.length ? state.abarrotesInvCache : state.invPageRows).filter(
+    (it) => state.selectedSucursalId > 0 || GIROS_ABARROTES.has(sucursalGiro(it.sucursal_id))
+  );
 
   if (vista === "bajo") {
     thead.innerHTML = `<tr><th>Sucursal</th><th>Producto</th><th>Pasillo / Anaquel</th><th class="num">Stock</th><th class="num">Mín.</th><th class="num">Venta</th></tr>`;
-    const rows = itemsAb.filter((it) => !it.es_servicio && Number(it.existencia || 0) <= Number(it.stock_minimo || 0))
+    const rows = itemsAb
+      .filter((it) => !it.es_servicio && Number(it.existencia || 0) <= Number(it.stock_minimo || 0))
       .filter((it) => !q || `${it.nombre} ${it.localizacion} ${it.codigo_barras}`.toLowerCase().includes(q));
-    tbody.innerHTML = rows.length
-      ? rows.slice(0, 200).map((it) => `<tr><td>${esc(sucursalName(it.sucursal_id))}</td><td><b>${esc(it.nombre)}</b></td><td>${esc(it.localizacion || "—")}</td><td class="num"><span class="badge badge-danger">${Number(it.existencia || 0)}</span></td><td class="num">${Number(it.stock_minimo || 5)}</td><td class="num">${money(it.precio_venta)}</td></tr>`).join("")
-      : `<tr><td colspan="6" class="empty-state">Todo el inventario de Abarrotes está arriba del mínimo.</td></tr>`;
-  } else if (vista === "fefo") {
-    thead.innerHTML = `<tr><th>Sucursal</th><th>Producto</th><th>Pasillo / Anaquel</th><th>Caducidad</th><th class="num">Días</th><th>Estatus</th></tr>`;
-    const rows = itemsAb.map((it) => ({ it, cad: clasificarCaducidad(it.datos_extendidos) }))
-      .filter((x) => x.cad.estatus !== "SIN_FECHA")
-      .filter((x) => !q || `${x.it.nombre} ${x.it.localizacion}`.toLowerCase().includes(q))
-      .sort((a, b) => a.cad.dias - b.cad.dias);
-    tbody.innerHTML = rows.length
-      ? rows.map(({ it, cad }) => `<tr><td>${esc(sucursalName(it.sucursal_id))}</td><td><b>${esc(it.nombre)}</b></td><td>${esc(it.localizacion || "—")}</td><td>${esc(cad.fecha)}</td><td class="num">${cad.dias}</td><td><span class="badge ${cad.estatus === "CADUCADO" ? "badge-danger" : "badge-warn"}">${cad.estatus}</span></td></tr>`).join("")
-      : `<tr><td colspan="6" class="empty-state">Sin fechas de caducidad capturadas en Abarrotes.</td></tr>`;
-  } else {
-    thead.innerHTML = `<tr><th>Sucursal</th><th>Folio</th><th>Fecha</th><th>Vendedor</th><th class="num">Total</th></tr>`;
-    const rows = getFilteredVentas().filter((v) => state.selectedSucursalId > 0 || GIROS_ABARROTES.has(sucursalGiro(v.sucursal_id)))
-      .filter((v) => !q || `${v.vendedor} ${v.resumen_articulos} ${v.folio_local}`.toLowerCase().includes(q));
-    tbody.innerHTML = rows.length
-      ? rows.slice(0, 150).map((v) => `<tr><td>${esc(sucursalName(v.sucursal_id))}</td><td>#${esc(v.folio_local)}</td><td>${esc(v.fecha)}</td><td>${esc(v.vendedor || "—")}</td><td class="num"><b>${money(v.total)}</b></td></tr>`).join("")
-      : `<tr><td colspan="5" class="empty-state">Sin ventas en el periodo.</td></tr>`;
+    const pg = renderClientPager("ab-pager-bar", rows.length, state.abPage, (p) => { state.abPage = p; renderAbarrotes(); });
+    state.abPage = pg.page;
+    const vis = rows.slice(pg.start, pg.end);
+    tbody.innerHTML = vis.length
+      ? vis.map((it) => `<tr><td>${esc(sucursalName(it.sucursal_id))}</td><td><b>${esc(it.nombre)}</b></td><td>${esc(it.localizacion || "—")}</td><td class="num"><span class="badge badge-danger">${Number(it.existencia || 0)}</span></td><td class="num">${Number(it.stock_minimo || 0)}</td><td class="num">${money(it.precio_venta)}</td></tr>`).join("")
+      : `<tr><td colspan="6" class="empty-state">Todo el stock de abarrotes está sano.</td></tr>`;
+    return;
   }
+
+  if (vista === "fefo") {
+    thead.innerHTML = `<tr><th>Sucursal</th><th>Anaquel</th><th>Producto</th><th>Lote</th><th>Caducidad</th><th class="num">Días</th><th>Estatus</th></tr>`;
+    const rows = itemsAb
+      .map((it) => ({ it, cad: clasificarCaducidad(it.datos_extendidos) }))
+      .filter((x) => x.cad.estatus !== "SIN_FECHA")
+      .filter((x) => !q || `${x.it.nombre} ${x.it.localizacion} ${x.cad.lote}`.toLowerCase().includes(q))
+      .sort((a, b) => a.cad.dias - b.cad.dias);
+    const pg = renderClientPager("ab-pager-bar", rows.length, state.abPage, (p) => { state.abPage = p; renderAbarrotes(); });
+    state.abPage = pg.page;
+    const vis = rows.slice(pg.start, pg.end);
+    tbody.innerHTML = vis.length
+      ? vis.map(({ it, cad }) => {
+          const b = cad.estatus === "CADUCADO" ? "badge-danger" : cad.estatus === "PROX_30" ? "badge-warn" : "badge-ok";
+          return `<tr><td>${esc(sucursalName(it.sucursal_id))}</td><td>${esc(it.localizacion || "—")}</td><td><b>${esc(it.nombre)}</b></td><td>${esc(cad.lote)}</td><td>${esc(cad.fecha)}</td><td class="num">${cad.dias}</td><td><span class="badge ${b}">${cad.estatus}</span></td></tr>`;
+        }).join("")
+      : `<tr><td colspan="7" class="empty-state">Sin productos perecederos con caducidad capturada.</td></tr>`;
+    return;
+  }
+
+  thead.innerHTML = `<tr><th>Fecha</th><th>Sucursal</th><th>Folio</th><th>Vendedor</th><th class="num">Artículos</th><th class="num">Total</th></tr>`;
+  const rows = getFilteredVentas().filter(
+    (v) => (state.selectedSucursalId > 0 || GIROS_ABARROTES.has(sucursalGiro(v.sucursal_id))) && (!q || `${v.vendedor} ${v.folio_local} ${sucursalName(v.sucursal_id)}`.toLowerCase().includes(q))
+  );
+  const pg = renderClientPager("ab-pager-bar", rows.length, state.abPage, (p) => { state.abPage = p; renderAbarrotes(); });
+  state.abPage = pg.page;
+  const vis = rows.slice(pg.start, pg.end);
+  tbody.innerHTML = vis.length
+    ? vis.map((v) => `<tr><td>${esc(String(v.fecha || "").slice(0, 16))}</td><td>${esc(sucursalName(v.sucursal_id))}</td><td>#${v.folio_local}</td><td>${esc(v.vendedor || "—")}</td><td class="num">${Number(v.articulos_total || 0)}</td><td class="num"><b>${money(v.total)}</b></td></tr>`).join("")
+    : `<tr><td colspan="6" class="empty-state">Sin ventas en el periodo seleccionado.</td></tr>`;
 }
 
 function renderClientes() {
@@ -3225,7 +3388,7 @@ function openNewProductModal(prefill = null) {
   $("ep-m4").value = pf.mayoreo_4 !== undefined ? Number(pf.mayoreo_4) : 0;
   $("ep-stock").value = pf.existencia !== undefined ? Number(pf.existencia) : 0;
   $("ep-min").value = pf.stock_minimo !== undefined ? Number(pf.stock_minimo) : 0;
-  $("ep-max").value = pf.stock_maximo !== undefined ? Number(pf.stock_maximo) : 100;
+  $("ep-max").value = pf.stock_maximo !== undefined ? Number(pf.stock_maximo) : 0;
 
   $("modal-edit-prod").classList.remove("hidden");
   setTimeout(() => {
@@ -3290,7 +3453,7 @@ function openEditProductModal(id) {
   $("ep-m4").value = Number(it.mayoreo_4 || 0);
   $("ep-stock").value = Number(it.existencia || 0);
   $("ep-min").value = it.stock_minimo != null ? Number(it.stock_minimo) : 0;
-  $("ep-max").value = it.stock_maximo != null ? Number(it.stock_maximo) : 100;
+  $("ep-max").value = it.stock_maximo != null ? Number(it.stock_maximo) : 0;
 
   $("modal-edit-prod").classList.remove("hidden");
 }
@@ -3350,7 +3513,7 @@ function openDuplicateProductModal(id) {
   $("ep-m4").value = Number(it.mayoreo_4 || 0);
   $("ep-stock").value = Number(it.existencia || 0);
   $("ep-min").value = it.stock_minimo != null ? Number(it.stock_minimo) : 0;
-  $("ep-max").value = it.stock_maximo != null ? Number(it.stock_maximo) : 100;
+  $("ep-max").value = it.stock_maximo != null ? Number(it.stock_maximo) : 0;
 
   $("modal-edit-prod").classList.remove("hidden");
   setTimeout(() => $("ep-codigo").focus(), 40);
@@ -3395,7 +3558,7 @@ async function saveEditProduct(e) {
     mayoreo_4: Math.round(Number($("ep-m4").value || 0) * 1000) / 1000,
     existencia: Math.round(Number($("ep-stock").value || 0) * 1000) / 1000,
     stock_minimo: Math.round(Number($("ep-min").value || 0) * 1000) / 1000,
-    stock_maximo: Math.round(Number($("ep-max").value || 100) * 1000) / 1000,
+    stock_maximo: Math.round(Number($("ep-max").value || 0) * 1000) / 1000,
     localizacion: $("ep-ubic").value.trim(),
     datos_extendidos: mergeProviderIntoDatosExt($("ep-datos-ext").value, $("ep-prov").value, $("ep-compra").value),
     aplica_iva: aplicaIva,
@@ -3683,6 +3846,29 @@ async function toggleWaBotActiveChat() {
 }
 
 // ==================== ESCÁNER DE CÁMARA (ANDROID + iOS SAFARI) ====================
+function onAdminCameraRawDetect(rawValue, formatName = "") {
+  const clean = String(rawValue || "").trim();
+  if (!clean) return;
+  const now = Date.now();
+  const fmt = String(formatName || "").toLowerCase();
+  const reqHits = (fmt.includes("itf") || fmt.includes("code_39") || fmt.includes("code39")) ? 3 : 2;
+  if (clean === state.scanCandCode && now - state.scanCandAt < 1300) {
+    state.scanCandHits += 1;
+  } else {
+    state.scanCandCode = clean;
+    state.scanCandHits = 1;
+  }
+  state.scanCandAt = now;
+  if (state.scanCandHits < reqHits) {
+    const msg = $("scanner-msg");
+    if (msg) msg.textContent = `🔍 Confirmando código (${state.scanCandHits}/${reqHits})...`;
+    return;
+  }
+  state.scanCandCode = "";
+  state.scanCandHits = 0;
+  handleAdminBarcodeHit(clean);
+}
+
 function handleAdminBarcodeHit(rawValue) {
   const raw = String(rawValue || "").trim();
   if (!raw) return;
@@ -3701,9 +3887,119 @@ function handleAdminBarcodeHit(rawValue) {
   toast(`📷 Código leído: ${raw}`);
 }
 
+// ==================== MODAL CÓDIGO MANUAL (EMPLEADO + DUEÑO CONTEO / RESURTIDO) ====================
+window.sivenOpenManualCodeModal = function (target = "emp", onSubmitCallback = null, empWorkMode = "CONTEO") {
+  state.manualCodeCallback = typeof onSubmitCallback === "function" ? onSubmitCallback : null;
+  $("mc-target").value = target;
+  $("mc-code").value = "";
+  $("mc-qty").value = "1";
+
+  const qtyWrap = $("mc-qty-wrap");
+  if (target === "admin_conteo") {
+    $("mc-title").textContent = "⌨️ Agregar Código Manual al Conteo";
+    $("mc-desc").textContent = "Escribe el código de barras exacto del producto y la cantidad contada para agregarlo a la tabla de conteo de esta sucursal.";
+    $("mc-submit-btn").textContent = "✔ Agregar al Conteo";
+    if (qtyWrap) qtyWrap.classList.remove("hidden");
+  } else if (target === "admin_resurtido") {
+    $("mc-title").textContent = "⌨️ Ingresar Código Manual (Recibir Pedido)";
+    $("mc-desc").textContent = "Escribe el código de barras exacto del producto que llegó del proveedor para capturar cuántas piezas nuevas llegaron.";
+    $("mc-submit-btn").textContent = "🔍 Buscar Producto";
+    if (qtyWrap) qtyWrap.classList.add("hidden");
+  } else {
+    const esRes = String(empWorkMode || "CONTEO").toUpperCase() === "RESURTIDO";
+    $("mc-title").textContent = esRes ? "⌨️ Código Manual — Recibir Pedido" : "⌨️ Código Manual — Conteo";
+    $("mc-desc").textContent = esRes
+      ? "Escribe el código de barras impreso en el empaque para registrar cuántas piezas nuevas llegaron."
+      : "Escribe el código de barras impreso en el empaque si la cámara leyó otro número.";
+    $("mc-submit-btn").textContent = "✔ Usar Código";
+    if (qtyWrap) qtyWrap.classList.add("hidden");
+  }
+
+  $("modal-manual-code").classList.remove("hidden");
+  setTimeout(() => $("mc-code").focus(), 40);
+};
+
+async function addAdminManualCodeToConteo(codigo, qty) {
+  const sid = getActiveCountBranchId();
+  if (!sid) {
+    toast("⚠ Selecciona primero una sucursal.");
+    return;
+  }
+  const cod = String(codigo || "").trim();
+  const cant = Math.round(Number(qty || 0) * 1000) / 1000;
+  if (!cod || !cant || cant <= 0) {
+    toast("⚠ Ingresa un código válido y una cantidad mayor a 0.");
+    return;
+  }
+
+  try {
+    const found = await safeSelect(
+      "inventario_sucursales",
+      `select=codigo_barras,nombre,localizacion&sucursal_id=eq.${sid}&eliminado=eq.false&or=(codigo_barras.ilike.${encodeURIComponent(cod)},clave_alterna.ilike.${encodeURIComponent(cod)})&limit=1`
+    );
+    const ref = found && found[0] ? found[0] : null;
+    const codFinal = ref ? String(ref.codigo_barras || cod).trim() : cod;
+    const nomFinal = ref ? String(ref.nombre || codFinal).slice(0, 220) : `[Sin registrar] ${codFinal}`;
+    const locFinal = ref ? String(ref.localizacion || "").slice(0, 200) : "";
+
+    const prevAdmin = (state.conteoVivoRows || []).find(
+      (r) => String(r.codigo_barras || "").trim().toLowerCase() === codFinal.toLowerCase() && String(r.usuario || "").toUpperCase() === "ADMIN"
+    );
+    const totalAdmin = prevAdmin ? Math.round((Number(prevAdmin.cantidad_contada || 0) + cant) * 1000) / 1000 : cant;
+    const ahora = nowISOFull();
+
+    try {
+      await window.sivenClient.request("conteo_activo_sucursales?on_conflict=sucursal_id,codigo_barras,usuario,modo", {
+        method: "POST",
+        headers: { Prefer: "resolution=merge-duplicates,return=minimal" },
+        body: [{
+          sucursal_id: sid,
+          codigo_barras: codFinal,
+          nombre: nomFinal,
+          localizacion: locFinal,
+          zona: "Ingreso Manual",
+          cantidad_contada: totalAdmin,
+          usuario: "ADMIN",
+          modo: "CONTEO",
+          notas: "",
+          ultima_actualizacion: ahora
+        }]
+      });
+    } catch (eIns) {
+      if (/modo|42703|42P10|conflict/i.test(String((eIns && eIns.message) || ""))) {
+        await window.sivenClient.request("conteo_activo_sucursales?on_conflict=sucursal_id,codigo_barras,usuario", {
+          method: "POST",
+          headers: { Prefer: "resolution=merge-duplicates,return=minimal" },
+          body: [{
+            sucursal_id: sid,
+            codigo_barras: codFinal,
+            nombre: nomFinal,
+            localizacion: locFinal,
+            zona: "Ingreso Manual",
+            cantidad_contada: totalAdmin,
+            usuario: "ADMIN",
+            notas: "",
+            ultima_actualizacion: ahora
+          }]
+        });
+      } else {
+        throw eIns;
+      }
+    }
+
+    toast(`✅ Código manual ${codFinal} (+${cant}) agregado al conteo.`);
+    await fetchActiveCountOnly(false, true);
+  } catch (err) {
+    toast(`⚠ Error al agregar código al conteo: ${err.message}`);
+  }
+}
+
 async function openBarcodeScanner(target = "inv_search") {
   await closeBarcodeScanner();
   state.scannerTarget = typeof target === "string" ? target : "inv_search";
+  state.scanCandCode = "";
+  state.scanCandHits = 0;
+  state.scanCandAt = 0;
   $("modal-scanner").classList.remove("hidden");
   const msg = $("scanner-msg");
   const video = $("scanner-video");
@@ -3734,8 +4030,8 @@ async function openBarcodeScanner(target = "inv_search") {
             const codes = await detector.detect(video);
             if (codes && codes.length > 0 && codes[0].rawValue) {
               state.scannerBusy = false;
-              handleAdminBarcodeHit(codes[0].rawValue);
-              return;
+              onAdminCameraRawDetect(codes[0].rawValue, codes[0].format || "");
+              if (!state.scannerStream) return;
             }
           } catch (_e) {}
           state.scannerBusy = false;
@@ -3761,7 +4057,7 @@ async function openBarcodeScanner(target = "inv_search") {
       await state.scannerHtml5Qr.start(
         { facingMode: "environment" },
         { fps: 8, qrbox: { width: 240, height: 130 } },
-        (decodedText) => handleAdminBarcodeHit(decodedText),
+        (decodedText, decodedResult) => onAdminCameraRawDetect(decodedText, (decodedResult && decodedResult.result && decodedResult.result.format && decodedResult.result.format.formatName) || ""),
         () => {}
       );
       msg.textContent = "📷 Apunta al código de barras (iOS)...";
@@ -3827,7 +4123,7 @@ async function fetchOnDemandGiroInv(tabName) {
   const sucFilter = sid > 0 ? `&sucursal_id=eq.${sid}` : "";
   if (tabName === "farmacia") {
     const [ctrl, cads] = await Promise.all([
-      safeSelect("inventario_sucursales", `select=${INV_COLS_SELECT}&eliminado=eq.false&requiere_receta=eq.true&order=nombre.asc&limit=100${sucFilter}`),
+      safeSelect("inventario_sucursales", `select=${INV_COLS_SELECT}&eliminado=eq.false&requiere_receta=eq.true&order=nombre.asc&limit=400${sucFilter}`),
       safeSelect("inventario_sucursales", `select=${INV_COLS_SELECT}&eliminado=eq.false&datos_extendidos=ilike.*caducidad*&order=nombre.asc&limit=100${sucFilter}`)
     ]);
     const merged = new Map();
@@ -3836,7 +4132,7 @@ async function fetchOnDemandGiroInv(tabName) {
     renderFarmacia();
   } else if (tabName === "abarrotes") {
     const [bajos, cads] = await Promise.all([
-      safeSelect("inventario_sucursales", `select=${INV_COLS_SELECT}&eliminado=eq.false&es_servicio=eq.false&order=existencia.asc&limit=60${sucFilter}`),
+      safeSelect("inventario_sucursales", `select=${INV_COLS_SELECT}&eliminado=eq.false&es_servicio=eq.false&order=existencia.asc&limit=400${sucFilter}`),
       safeSelect("inventario_sucursales", `select=${INV_COLS_SELECT}&eliminado=eq.false&es_servicio=eq.false&datos_extendidos=ilike.*caducidad*&order=nombre.asc&limit=100${sucFilter}`)
     ]);
     const merged = new Map();
@@ -4020,6 +4316,40 @@ function bindEvents() {
     }
   });
   $("btn-res-scan-cam").addEventListener("click", () => openBarcodeScanner("res_scan"));
+  $("btn-res-manual-code").addEventListener("click", () => {
+    window.sivenOpenManualCodeModal("admin_resurtido", (codigo) => {
+      $("res-inp-scan").value = codigo;
+      searchAdminResurtidoProduct(codigo, true);
+    });
+  });
+  $("btn-cv-manual-code").addEventListener("click", () => {
+    window.sivenOpenManualCodeModal("admin_conteo");
+  });
+  $("form-manual-code").addEventListener("submit", async (e) => {
+    e.preventDefault();
+    const tgt = $("mc-target").value || "emp";
+    const cod = $("mc-code").value.trim();
+    if (!cod) {
+      toast("⚠ Escribe un código de barras.");
+      $("mc-code").focus();
+      return;
+    }
+    if (tgt === "admin_conteo") {
+      const qty = Number($("mc-qty").value || 0);
+      if (!qty || qty <= 0) {
+        toast("⚠ Ingresa una cantidad mayor a 0.");
+        $("mc-qty").focus();
+        return;
+      }
+      $("modal-manual-code").classList.add("hidden");
+      await addAdminManualCodeToConteo(cod, qty);
+      return;
+    }
+    const cb = state.manualCodeCallback;
+    state.manualCodeCallback = null;
+    $("modal-manual-code").classList.add("hidden");
+    if (typeof cb === "function") cb(cod);
+  });
   $("btn-res-buscar").addEventListener("click", () => searchAdminResurtidoProduct($("res-inp-scan").value, true));
   $("res-inp-scan").addEventListener("input", (e) => {
     const v = e.target.value.trim();
@@ -4106,10 +4436,10 @@ function bindEvents() {
   $("btn-inv-next").addEventListener("click", () => {
     fetchInventarioCloud(state.invPage + 1);
   });
-  $("sel-farm-vista").addEventListener("change", renderFarmacia);
-  $("inp-busq-farm").addEventListener("input", renderFarmacia);
-  $("sel-ab-vista").addEventListener("change", renderAbarrotes);
-  $("inp-busq-ab").addEventListener("input", renderAbarrotes);
+  $("sel-farm-vista").addEventListener("change", () => { state.farmPage = 0; renderFarmacia(); });
+  $("inp-busq-farm").addEventListener("input", () => { state.farmPage = 0; renderFarmacia(); });
+  $("sel-ab-vista").addEventListener("change", () => { state.abPage = 0; renderAbarrotes(); });
+  $("inp-busq-ab").addEventListener("input", () => { state.abPage = 0; renderAbarrotes(); });
   $("inp-busq-cli").addEventListener("input", renderClientes);
   $("sel-otros-vista").addEventListener("change", renderOtrosGiros);
 

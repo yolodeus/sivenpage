@@ -1605,3 +1605,52 @@ input[type="number"] {
   padding: 7px 10px;
   margin: 4px 0 10px;
 }
+
+/* ==================== PAGINACIÓN NUMERADA + BOTÓN CÓDIGO MANUAL (v1.23) ==================== */
+.pager-pages {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  flex-wrap: wrap;
+}
+
+.pager-num-btn {
+  min-width: 32px;
+  height: 32px;
+  padding: 0 8px;
+  border-radius: 8px;
+  border: 1px solid #cbd5e1;
+  background: #ffffff;
+  color: #0f172a;
+  font-size: 12px;
+  font-weight: 700;
+  cursor: pointer;
+  transition: all 0.14s ease;
+}
+
+.pager-num-btn:hover:not(:disabled) {
+  background: #e0f2fe;
+  border-color: #00a8cc;
+}
+
+.pager-num-btn.active {
+  background: #071525;
+  color: #2ee59d;
+  border-color: #071525;
+}
+
+.pager-ellipsis {
+  padding: 0 4px;
+  color: #64748b;
+  font-weight: 800;
+  font-size: 12px;
+}
+
+.btn-icon-compact {
+  min-width: 40px;
+  padding-left: 10px !important;
+  padding-right: 10px !important;
+  text-align: center;
+  font-size: 15px !important;
+}

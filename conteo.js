@@ -31,6 +31,9 @@ window.SivenConteoMovil = (function () {
     html5Qr: null,
     lastScannedRaw: "",
     lastScannedAt: 0,
+    camCandidateCode: "",
+    camCandidateHits: 0,
+    camCandidateAt: 0,
     pendingItem: null, // Producto recién escaneado esperando pulsar "✔ Aceptar" para agregarse a la lista
     pendingPhotoB64: "", // Miniatura JPEG comprimida (~25 KB) solo para productos NO registrados
     autoSyncTimer: null,
@@ -827,7 +830,7 @@ window.SivenConteoMovil = (function () {
   }
 
   // ==================== ESCÁNER CONTINUO DE CÁMARA (SIEMPRE FLUIDO, SIN CONGELARSE) ====================
-  function onCameraCodeDetected(rawValue) {
+  function onCameraCodeDetected(rawValue, formatName = "") {
     const clean = String(rawValue || "").trim();
     if (!clean) return;
     // Si hay un producto esperando que el empleado ingrese cantidad y pulse ✔ Aceptar,
@@ -838,6 +841,25 @@ window.SivenConteoMovil = (function () {
     // Evitar lectura repetida del MISMO código durante 1.1s (cualquier código diferente entra al instante)
     if (clean === st.lastScannedRaw && now - st.lastScannedAt < 1100) return;
 
+    // Consenso multi-fotograma: evita lecturas fantasma en empaques curvos o con brillo
+    const fmt = String(formatName || "").toLowerCase();
+    const requiredHits = (fmt.includes("itf") || fmt.includes("code_39") || fmt.includes("code39")) ? 3 : 2;
+    if (clean === st.camCandidateCode && now - st.camCandidateAt < 1300) {
+      st.camCandidateHits += 1;
+    } else {
+      st.camCandidateCode = clean;
+      st.camCandidateHits = 1;
+    }
+    st.camCandidateAt = now;
+
+    if (st.camCandidateHits < requiredHits) {
+      const pill = $("emp-scanner-pill");
+      if (pill) pill.textContent = `🔍 Confirmando código (${st.camCandidateHits}/${requiredHits})...`;
+      return;
+    }
+
+    st.camCandidateCode = "";
+    st.camCandidateHits = 0;
     st.lastScannedRaw = clean;
     st.lastScannedAt = now;
     handleScannedCode(clean);
@@ -880,7 +902,7 @@ window.SivenConteoMovil = (function () {
             try {
               const codes = await detector.detect(video);
               if (codes && codes.length > 0 && codes[0].rawValue) {
-                onCameraCodeDetected(codes[0].rawValue);
+                onCameraCodeDetected(codes[0].rawValue, codes[0].format || "");
               }
             } catch (_e) {}
             st.camDetectBusy = false;
@@ -907,7 +929,7 @@ window.SivenConteoMovil = (function () {
         await st.html5Qr.start(
           { facingMode: "environment" },
           { fps: 8, qrbox: { width: 240, height: 120 } },
-          (decodedText) => onCameraCodeDetected(decodedText),
+          (decodedText, decodedResult) => onCameraCodeDetected(decodedText, (decodedResult && decodedResult.result && decodedResult.result.format && decodedResult.result.format.formatName) || ""),
           () => {}
         );
         st.camActive = true;
@@ -1103,6 +1125,14 @@ window.SivenConteoMovil = (function () {
     $("btn-emp-toggle-cam").addEventListener("click", () => {
       if (st.camActive) stopCameraScanner();
       else startCameraScanner();
+    });
+
+    $("btn-emp-manual-code").addEventListener("click", () => {
+      if (typeof window.sivenOpenManualCodeModal === "function") {
+        window.sivenOpenManualCodeModal("emp", (codigo) => {
+          handleScannedCode(codigo);
+        }, st.workMode);
+      }
     });
 
     $("btn-emp-beep-toggle").addEventListener("click", () => {

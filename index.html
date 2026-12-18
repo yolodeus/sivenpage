@@ -16,7 +16,7 @@
   <link rel="apple-touch-icon" href="./icons/apple-touch-icon.png" />
   <link rel="icon" type="image/png" href="./icons/icon-192.png" />
 
-  <link rel="stylesheet" href="./styles.css" />
+  <link rel="stylesheet" href="./styles.css?v=1.23" />
   <!-- Respaldo ligero de escáner de códigos de barras para iPhone Safari (en Android usa BarcodeDetector nativo ultrarrápido) -->
   <script src="https://unpkg.com/html5-qrcode@2.3.8/html5-qrcode.min.js" defer></script>
 </head>
@@ -195,7 +195,8 @@
           <button type="button" id="btn-emp-toggle-cam" class="btn btn-primary" style="flex:1;">
             📷 Iniciar Escáner de Cámara
           </button>
-          <button type="button" id="btn-emp-beep-toggle" class="btn btn-soft" title="Activar/Silenciar sonido">🔊</button>
+          <button type="button" id="btn-emp-manual-code" class="btn btn-soft btn-icon-compact" title="Ingresar código manualmente">⌨️</button>
+          <button type="button" id="btn-emp-beep-toggle" class="btn btn-soft btn-icon-compact" title="Activar/Silenciar sonido">🔊</button>
         </div>
 
         <!-- Entrada compatible con lector Bluetooth/USB o búsqueda manual por nombre -->
@@ -484,9 +485,10 @@
           </div>
 
           <div id="inv-pager-bar" class="inv-pager-bar">
-            <button type="button" id="btn-inv-prev" class="btn btn-soft btn-sm" disabled>◀ 20 Anteriores</button>
+            <button type="button" id="btn-inv-prev" class="btn btn-soft btn-sm" disabled>◀ Anterior</button>
+            <div id="inv-pager-pages" class="pager-pages"></div>
             <span id="inv-pager-info" class="inv-pager-info">Página 1</span>
-            <button type="button" id="btn-inv-next" class="btn btn-soft btn-sm" disabled>20 Siguientes ▶</button>
+            <button type="button" id="btn-inv-next" class="btn btn-soft btn-sm" disabled>Siguiente ▶</button>
           </div>
         </div>
       </section>
@@ -500,6 +502,7 @@
               <label style="display:flex;align-items:center;gap:5px;font-size:12px;font-weight:700;color:#071525;">
                 <input type="checkbox" id="chk-live-conteo" /> En vivo (5s · ligero)
               </label>
+              <button type="button" id="btn-cv-manual-code" class="btn btn-soft btn-sm btn-icon-compact" title="Agregar código de barras manual al conteo">⌨️</button>
               <button type="button" id="btn-ref-conteo-vivo" class="btn btn-cyan btn-sm">🔄 Actualizar Solo Conteo</button>
             </div>
           </div>
@@ -550,6 +553,7 @@
               <tbody id="tbody-conteo-vivo"></tbody>
             </table>
           </div>
+          <div id="cv-pager-bar" class="inv-pager-bar hidden"></div>
 
           <div style="display:flex;gap:8px;flex-wrap:wrap;justify-content:flex-end;margin-top:12px;">
             <button type="button" id="btn-cv-csv" class="btn btn-soft btn-sm">📗 Exportar CSV</button>
@@ -614,6 +618,7 @@
             <div class="toolbar-inline" style="margin-bottom:4px;">
               <input id="res-inp-scan" type="search" placeholder="Código de barras o nombre del producto (ej. Cheetos Naranja)..." autocomplete="off" />
               <button type="button" id="btn-res-scan-cam" class="btn btn-cyan btn-sm">📷 Escanear</button>
+              <button type="button" id="btn-res-manual-code" class="btn btn-soft btn-sm btn-icon-compact" title="Ingresar código de barras manualmente">⌨️</button>
               <button type="button" id="btn-res-buscar" class="btn btn-primary btn-sm">🔍 Buscar</button>
             </div>
             <div id="res-search-results" class="search-results-dropdown hidden"></div>
@@ -673,6 +678,7 @@
               <tbody id="tbody-resurtido-vivo"></tbody>
             </table>
           </div>
+          <div id="res-pager-bar" class="inv-pager-bar hidden"></div>
 
           <div style="display:flex;gap:8px;flex-wrap:wrap;justify-content:flex-end;margin-top:12px;">
             <button type="button" id="btn-res-csv" class="btn btn-soft btn-sm">📗 Exportar CSV</button>
@@ -702,6 +708,7 @@
               <tbody id="tbody-farm"></tbody>
             </table>
           </div>
+          <div id="farm-pager-bar" class="inv-pager-bar hidden"></div>
         </div>
       </section>
 
@@ -725,6 +732,7 @@
               <tbody id="tbody-ab"></tbody>
             </table>
           </div>
+          <div id="ab-pager-bar" class="inv-pager-bar hidden"></div>
         </div>
       </section>
 
@@ -1003,12 +1011,12 @@
           <div class="grid-2">
             <div class="field">
               <label for="ep-cat">Categoría</label>
-              <select id="ep-cat"></select>
+              <select id="ep-cat"><option value="SIN DEFINIR">SIN DEFINIR</option></select>
               <input id="ep-cat-custom" type="text" class="ep-custom-input hidden" placeholder="Escribe nueva categoría..." />
             </div>
             <div class="field">
               <label for="ep-depto">Departamento</label>
-              <select id="ep-depto"></select>
+              <select id="ep-depto"><option value="SIN DEFINIR">SIN DEFINIR</option></select>
               <input id="ep-depto-custom" type="text" class="ep-custom-input hidden" placeholder="Escribe nuevo departamento..." />
             </div>
           </div>
@@ -1016,11 +1024,11 @@
           <div class="grid-3-compact">
             <div class="field">
               <label for="ep-uc">U. Compra</label>
-              <select id="ep-uc"></select>
+              <select id="ep-uc"><option value="PZA">PZA</option><option value="KG">KG</option><option value="LT">LT</option><option value="CAJA">CAJA</option><option value="PAQ">PAQ</option></select>
             </div>
             <div class="field">
               <label for="ep-uv">U. Venta</label>
-              <select id="ep-uv"></select>
+              <select id="ep-uv"><option value="PZA">PZA</option><option value="KG">KG</option><option value="LT">LT</option><option value="CAJA">CAJA</option><option value="PAQ">PAQ</option></select>
             </div>
             <div class="field">
               <label for="ep-factor">Factor</label>
@@ -1126,7 +1134,7 @@
             </div>
             <div class="field">
               <label for="ep-max">Máx</label>
-              <input id="ep-max" type="number" step="0.01" min="0" inputmode="decimal" value="100" />
+              <input id="ep-max" type="number" step="0.01" min="0" inputmode="decimal" value="0" />
             </div>
           </div>
         </div>
@@ -1171,6 +1179,34 @@
   </div>
 
   <!-- Modal Escáner Admin -->
+  <!-- Modal Ingreso Manual de Código de Barras (Conteo / Recibir Pedido) -->
+  <div id="modal-manual-code" class="modal-backdrop hidden">
+    <div class="modal-box" style="max-width:420px;">
+      <div class="modal-header">
+        <h3 id="mc-title">⌨️ Ingresar Código Manual</h3>
+        <button type="button" class="modal-close" data-close="modal-manual-code">✕</button>
+      </div>
+      <form id="form-manual-code">
+        <input type="hidden" id="mc-target" value="emp" />
+        <p id="mc-desc" style="font-size:12.5px;color:#334155;margin:0 0 10px;">
+          Escribe el código de barras exacto impreso en el empaque del producto.
+        </p>
+        <div class="field">
+          <label for="mc-code">Código de Barras *</label>
+          <input id="mc-code" type="text" placeholder="Ej. 7501055300075" autocomplete="off" required />
+        </div>
+        <div id="mc-qty-wrap" class="field hidden">
+          <label for="mc-qty">Cantidad *</label>
+          <input id="mc-qty" type="number" step="0.001" min="0.001" inputmode="decimal" value="1" />
+        </div>
+        <div style="display:flex;gap:8px;justify-content:flex-end;margin-top:10px;">
+          <button type="button" class="btn btn-soft btn-sm" data-close="modal-manual-code">Cancelar</button>
+          <button type="submit" id="mc-submit-btn" class="btn btn-accent btn-sm">✔ Aceptar Código</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
   <div id="modal-scanner" class="modal-backdrop hidden">
     <div class="modal-box">
       <div class="modal-header">
@@ -1354,9 +1390,9 @@
 
   <div id="toast" class="toast hidden"></div>
 
-  <script src="./qr.js"></script>
-  <script src="./config.js"></script>
-  <script src="./conteo.js"></script>
-  <script src="./app.js"></script>
+  <script src="./qr.js?v=1.23"></script>
+  <script src="./config.js?v=1.23"></script>
+  <script src="./conteo.js?v=1.23"></script>
+  <script src="./app.js?v=1.23"></script>
 </body>
 </html>

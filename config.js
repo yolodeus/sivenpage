@@ -509,20 +509,22 @@ class SivenSupabaseClient {
     if (!this.empSession) throw new Error("Sesión de empleado no activa.");
     const emp = this.empSession;
 
+    const modoNormRpc = String(modo || "CONTEO").toUpperCase() === "RESURTIDO" ? "RESURTIDO" : "CONTEO";
+
     // 1. Vía RPC segura (funciona con RLS activado)
     if (emp.viaRpc) {
+      const payloadBase = {
+        p_usuario: emp.usuario,
+        p_password: emp.password,
+        p_zona: zona || "Conteo General",
+        p_notas: notas || "",
+        p_items: itemsDelta || [],
+        p_eliminados: deletedCodes || []
+      };
       const res = await fetch(`${this.url}/rest/v1/rpc/siven_pwa_guardar_conteo_activo`, {
         method: "POST",
         headers: this.getHeaders({}, true),
-        body: JSON.stringify({
-          p_usuario: emp.usuario,
-          p_password: emp.password,
-          p_zona: zona || "Conteo General",
-          p_notas: notas || "",
-          p_items: itemsDelta || [],
-          p_eliminados: deletedCodes || [],
-          p_modo: String(modo || "CONTEO").toUpperCase() === "RESURTIDO" ? "RESURTIDO" : "CONTEO"
-        })
+        body: JSON.stringify({ ...payloadBase, p_modo: modoNormRpc })
       });
       if (res.ok) {
         const data = await res.json();
@@ -533,8 +535,26 @@ class SivenSupabaseClient {
       if (res.status !== 404 && errJ.code !== "PGRST202") {
         throw new Error(errJ.message || `Error HTTP ${res.status} al guardar conteo.`);
       }
-      // Si el servidor aún no tiene la función RPC v1.3, avisar claramente
-      throw new Error("Actualiza supabase_seguridad_pwa.sql (v1.3) en tu SQL Editor de Supabase para habilitar el Conteo Activo por Sucursal.");
+      // Retrocompatibilidad: si este dueño aún no actualiza SIVEN PC (v2.20.1+)
+      if (modoNormRpc === "RESURTIDO") {
+        throw new Error("Actualiza SIVEN en la PC del negocio (v2.20.1+) y ábrelo una vez para activar automáticamente Recibir Pedido (Resurtido).");
+      }
+      // Para CONTEO normal, reintentar con la firma anterior de 6 parámetros sin interrumpir a los empleados
+      const resOld = await fetch(`${this.url}/rest/v1/rpc/siven_pwa_guardar_conteo_activo`, {
+        method: "POST",
+        headers: this.getHeaders({}, true),
+        body: JSON.stringify(payloadBase)
+      });
+      if (resOld.ok) {
+        const dataOld = await resOld.json();
+        if (!dataOld || !dataOld.ok) throw new Error((dataOld && dataOld.mensaje) || "No se pudo guardar el conteo.");
+        return dataOld;
+      }
+      const errOld = await resOld.json().catch(() => ({}));
+      if (resOld.status !== 404 && errOld.code !== "PGRST202") {
+        throw new Error(errOld.message || `Error HTTP ${resOld.status} al guardar conteo.`);
+      }
+      throw new Error("Actualiza SIVEN en la PC del negocio (v2.20.1+) y ábrelo una vez para activar el Conteo Activo en tu Supabase.");
     }
 
     // 2. Respaldo directo (modo pruebas sin RLS): solo envía los renglones modificados (delta)
@@ -547,10 +567,21 @@ class SivenSupabaseClient {
 
     if (Array.isArray(deletedCodes) && deletedCodes.length > 0) {
       for (const codDel of deletedCodes) {
-        await this.request(
-          `conteo_activo_sucursales?sucursal_id=eq.${emp.sucursal_id}&codigo_barras=eq.${encodeURIComponent(codDel)}&usuario=eq.${encodeURIComponent(empUsrUpper)}&modo=eq.${modoNorm}`,
-          { method: "DELETE", forceAnon: true }
-        );
+        try {
+          await this.request(
+            `conteo_activo_sucursales?sucursal_id=eq.${emp.sucursal_id}&codigo_barras=eq.${encodeURIComponent(codDel)}&usuario=eq.${encodeURIComponent(empUsrUpper)}&modo=eq.${modoNorm}`,
+            { method: "DELETE", forceAnon: true }
+          );
+        } catch (errDel) {
+          if (modoNorm === "CONTEO" && /modo|42703/i.test(String(errDel && errDel.message))) {
+            await this.request(
+              `conteo_activo_sucursales?sucursal_id=eq.${emp.sucursal_id}&codigo_barras=eq.${encodeURIComponent(codDel)}&usuario=eq.${encodeURIComponent(empUsrUpper)}`,
+              { method: "DELETE", forceAnon: true }
+            );
+          } else {
+            throw errDel;
+          }
+        }
       }
     }
 
@@ -578,12 +609,39 @@ class SivenSupabaseClient {
           return rowObj;
         });
       if (rows.length > 0) {
-        await this.request("conteo_activo_sucursales?on_conflict=sucursal_id,codigo_barras,usuario,modo", {
-          method: "POST",
-          forceAnon: true,
-          headers: { Prefer: "resolution=merge-duplicates,return=minimal" },
-          body: rows
-        });
+        try {
+          await this.request("conteo_activo_sucursales?on_conflict=sucursal_id,codigo_barras,usuario,modo", {
+            method: "POST",
+            forceAnon: true,
+            headers: { Prefer: "resolution=merge-duplicates,return=minimal" },
+            body: rows
+          });
+        } catch (errUp) {
+          const msgUp = String((errUp && errUp.message) || "");
+          if (/modo|42703|42P10|no unique|conflict/i.test(msgUp)) {
+            if (modoNorm === "RESURTIDO") {
+              throw new Error("Actualiza SIVEN en la PC del negocio (v2.20.1+) y ábrelo una vez para activar automáticamente Recibir Pedido (Resurtido).");
+            }
+            const legacyRows = rows.map(({ modo: _m, foto_b64: _f, tiene_foto: _tf, ...rest }) => rest);
+            try {
+              await this.request("conteo_activo_sucursales?on_conflict=sucursal_id,codigo_barras,usuario", {
+                method: "POST",
+                forceAnon: true,
+                headers: { Prefer: "resolution=merge-duplicates,return=minimal" },
+                body: legacyRows
+              });
+            } catch (_errUp2) {
+              await this.request("conteo_activo_sucursales?on_conflict=sucursal_id,codigo_barras", {
+                method: "POST",
+                forceAnon: true,
+                headers: { Prefer: "resolution=merge-duplicates,return=minimal" },
+                body: legacyRows
+              });
+            }
+          } else {
+            throw errUp;
+          }
+        }
       }
     }
 

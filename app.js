@@ -1413,7 +1413,7 @@ async function aprobarConteoVivo(actualizarInventario = true) {
     });
 
     // Vaciar tabla activa de esa sucursal para dejarla limpia para el siguiente conteo
-    await window.sivenClient.delete("conteo_activo_sucursales", `sucursal_id=eq.${sid}&or=(modo.eq.CONTEO,modo.is.null)`);
+    await deleteConteoActivoPorModo(sid, "CONTEO");
     state.conteoFotoCache = {};
 
     toast(
@@ -1431,6 +1431,22 @@ async function aprobarConteoVivo(actualizarInventario = true) {
   }
 }
 
+async function deleteConteoActivoPorModo(sid, modo = "CONTEO") {
+  const m = String(modo || "CONTEO").toUpperCase() === "RESURTIDO" ? "RESURTIDO" : "CONTEO";
+  const filtro = m === "RESURTIDO"
+    ? `sucursal_id=eq.${sid}&modo=eq.RESURTIDO`
+    : `sucursal_id=eq.${sid}&or=(modo.eq.CONTEO,modo.is.null)`;
+  try {
+    await window.sivenClient.delete("conteo_activo_sucursales", filtro);
+  } catch (err) {
+    if (m === "CONTEO" && /modo|42703/i.test(String((err && err.message) || ""))) {
+      await window.sivenClient.delete("conteo_activo_sucursales", `sucursal_id=eq.${sid}`);
+    } else {
+      throw err;
+    }
+  }
+}
+
 async function vaciarConteoVivo() {
   const sid = getActiveCountBranchId();
   if (!sid || !state.conteoVivoRows.length) return;
@@ -1438,7 +1454,7 @@ async function vaciarConteoVivo() {
     return;
   }
   try {
-    await window.sivenClient.delete("conteo_activo_sucursales", `sucursal_id=eq.${sid}&or=(modo.eq.CONTEO,modo.is.null)`);
+    await deleteConteoActivoPorModo(sid, "CONTEO");
     state.conteoFotoCache = {};
     toast("🗑 Tabla de conteo vaciada sin alterar el inventario.");
     await fetchActiveCountOnly(false);
@@ -1817,7 +1833,12 @@ async function addAdminResurtidoPickToQueue() {
     toast(`✅ +${qty} ${prod.nombre} agregado a la recepción.`);
     await fetchResurtidoOnly(false, true);
   } catch (err) {
-    toast(`⚠ Error al agregar a recepción: ${err.message}`);
+    const em = String((err && err.message) || "");
+    if (/modo|42703|42P10|no unique|conflict/i.test(em)) {
+      toast("⚠ Actualiza SIVEN en tu PC (v2.20.1+) y ábrelo una vez para activar automáticamente Recibir Pedido en tu Supabase.");
+    } else {
+      toast(`⚠ Error al agregar a recepción: ${em}`);
+    }
   } finally {
     btn.disabled = false;
   }

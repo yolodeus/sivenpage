@@ -64,6 +64,10 @@ const state = {
   conteoVivoRows: [],
   conteoVivoInvMap: {},
   conteoFotoCache: {},
+  resurtidoRows: [],
+  resurtidoInvMap: {},
+  resurtidoTimer: null,
+  resPickItem: null,
   liveConteoTimer: null,
   liveTimer: null,
   deferredInstallPrompt: null,
@@ -514,6 +518,26 @@ function populateBranchSelectors() {
       selCv.value = String(prevCv);
     } else if (state.sucursales.length > 0) {
       selCv.value = String(state.sucursales[0].id);
+    }
+  }
+
+  // Selector exclusivo por sucursal en la pestaña de Recibir Pedido (Resurtido)
+  const selRes = $("sel-resurtido-sucursal");
+  if (selRes) {
+    const prevRes = Number(selRes.value || 0);
+    selRes.innerHTML = "";
+    for (const s of state.sucursales) {
+      const opt = document.createElement("option");
+      opt.value = String(s.id);
+      opt.textContent = `${s.id} - ${s.nombre} [${s.tipo_pagina || "Página Base"}]`;
+      selRes.appendChild(opt);
+    }
+    if (state.selectedSucursalId > 0 && state.sucursales.some((s) => Number(s.id) === state.selectedSucursalId)) {
+      selRes.value = String(state.selectedSucursalId);
+    } else if (prevRes > 0 && state.sucursales.some((s) => Number(s.id) === prevRes)) {
+      selRes.value = String(prevRes);
+    } else if (state.sucursales.length > 0) {
+      selRes.value = String(state.sucursales[0].id);
     }
   }
 }
@@ -1025,10 +1049,18 @@ async function fetchActiveCountOnly(showToastMsg = false, silentStatus = false) 
 
   try {
     // 1. Consulta ULTRA LIGERA: solo los productos contados (NUNCA descarga foto_b64 cada 5s)
-    const rows = await safeSelect(
-      "conteo_activo_sucursales",
-      `select=id,sucursal_id,codigo_barras,nombre,localizacion,zona,cantidad_contada,usuario,notas,ultima_actualizacion,tiene_foto&sucursal_id=eq.${sid}&order=ultima_actualizacion.desc&limit=1000`
-    );
+    let rows = [];
+    try {
+      rows = await safeSelect(
+        "conteo_activo_sucursales",
+        `select=id,sucursal_id,codigo_barras,nombre,localizacion,zona,cantidad_contada,usuario,notas,ultima_actualizacion,tiene_foto,modo&sucursal_id=eq.${sid}&or=(modo.eq.CONTEO,modo.is.null)&order=ultima_actualizacion.desc&limit=1000`
+      );
+    } catch (_eModo) {
+      rows = await safeSelect(
+        "conteo_activo_sucursales",
+        `select=id,sucursal_id,codigo_barras,nombre,localizacion,zona,cantidad_contada,usuario,notas,ultima_actualizacion,tiene_foto&sucursal_id=eq.${sid}&order=ultima_actualizacion.desc&limit=1000`
+      );
+    }
     state.conteoVivoRows = rows;
 
     // 2. Traer stock sistema y costo ÚNICAMENTE de los códigos contados (no todo el catálogo)
@@ -1133,19 +1165,21 @@ function buildConteoVivoEvaluado() {
     const sistema = ref ? Math.round(Number(ref.existencia || 0) * 1000) / 1000 : 0;
     const cu = ref ? Number(ref.precio_compra || 0) : 0;
     const pv = ref ? Number(ref.precio_venta || 0) : 0;
-    const dif = Math.round((contado - sistema) * 1000) / 1000;
-    const impC = Math.round(dif * cu * 100) / 100;
-    const impV = Math.round(dif * pv * 100) / 100;
-
-    piezasTot += contado;
-    difCostoTot = Math.round((difCostoTot + impC) * 100) / 100;
-    difVentaTot = Math.round((difVentaTot + impV) * 100) / 100;
+    const dif = ref ? Math.round((contado - sistema) * 1000) / 1000 : 0;
+    const impC = ref ? Math.round(dif * cu * 100) / 100 : 0;
+    const impV = ref ? Math.round(dif * pv * 100) / 100 : 0;
 
     let estatus = "CUADRADO";
-    if (!ref) estatus = "NO_EN_CATALOGO";
-    else if (Math.abs(dif) < 0.001) { estatus = "CUADRADO"; cuadrados++; }
-    else if (dif < 0) { estatus = "FALTANTE"; faltantes++; }
-    else { estatus = "SOBRANTE"; sobrantes++; }
+    if (!ref) {
+      estatus = "NO_EN_CATALOGO";
+    } else {
+      piezasTot += contado;
+      difCostoTot = Math.round((difCostoTot + impC) * 100) / 100;
+      difVentaTot = Math.round((difVentaTot + impV) * 100) / 100;
+      if (Math.abs(dif) < 0.001) { estatus = "CUADRADO"; cuadrados++; }
+      else if (dif < 0) { estatus = "FALTANTE"; faltantes++; }
+      else { estatus = "SOBRANTE"; sobrantes++; }
+    }
 
     detalle.push({
       id: g.id,
@@ -1241,10 +1275,10 @@ function renderConteoVivoAdmin() {
         <td><code>${esc(it.codigo)}</code></td>
         <td><b>${esc(it.nombre)}</b>${esNuevo ? ` <span class="badge badge-warn">⚠ No registrado</span>` : ""}</td>
         <td>${esc(zonaTxt)}</td>
-        <td class="num"><b>${it.contado}</b></td>
-        <td class="num">${esNuevo ? "—" : it.teorico}</td>
-        <td class="num ${difCls}">${it.diferencia > 0 ? "+" : ""}${it.diferencia}</td>
-        <td class="num ${difCls}">${it.dif_costo >= 0 ? "+" : ""}${money(it.dif_costo)}</td>
+        <td class="num">${esNuevo ? "" : `<b>${it.contado}</b>`}</td>
+        <td class="num">${esNuevo ? "" : it.teorico}</td>
+        <td class="num ${esNuevo ? "" : difCls}">${esNuevo ? "" : `${it.diferencia > 0 ? "+" : ""}${it.diferencia}`}</td>
+        <td class="num ${esNuevo ? "" : difCls}">${esNuevo ? "" : `${it.dif_costo >= 0 ? "+" : ""}${money(it.dif_costo)}`}</td>
         <td>${esc(it.usuario)}</td>
         <td>${esc(horaTxt)}</td>
         <td>${accionHtml}</td>
@@ -1379,7 +1413,7 @@ async function aprobarConteoVivo(actualizarInventario = true) {
     });
 
     // Vaciar tabla activa de esa sucursal para dejarla limpia para el siguiente conteo
-    await window.sivenClient.delete("conteo_activo_sucursales", `sucursal_id=eq.${sid}`);
+    await window.sivenClient.delete("conteo_activo_sucursales", `sucursal_id=eq.${sid}&or=(modo.eq.CONTEO,modo.is.null)`);
     state.conteoFotoCache = {};
 
     toast(
@@ -1404,7 +1438,7 @@ async function vaciarConteoVivo() {
     return;
   }
   try {
-    await window.sivenClient.delete("conteo_activo_sucursales", `sucursal_id=eq.${sid}`);
+    await window.sivenClient.delete("conteo_activo_sucursales", `sucursal_id=eq.${sid}&or=(modo.eq.CONTEO,modo.is.null)`);
     state.conteoFotoCache = {};
     toast("🗑 Tabla de conteo vaciada sin alterar el inventario.");
     await fetchActiveCountOnly(false);
@@ -1424,7 +1458,11 @@ function exportConteoVivoCsv() {
   for (const it of ev.detalle) {
     const row = [
       it.codigo, it.nombre, [it.zona, it.localizacion].filter(Boolean).join(" - "),
-      it.contado, it.teorico, it.diferencia, it.dif_costo, it.usuario, it.actualizado
+      it.estatus === "NO_EN_CATALOGO" ? "" : it.contado,
+      it.estatus === "NO_EN_CATALOGO" ? "" : it.teorico,
+      it.estatus === "NO_EN_CATALOGO" ? "" : it.diferencia,
+      it.estatus === "NO_EN_CATALOGO" ? "" : it.dif_costo,
+      it.usuario, it.actualizado
     ].map((v) => `"${String(v == null ? "" : v).split('"').join('""')}"`);
     lines.push(row.join(","));
   }
@@ -1439,6 +1477,475 @@ function exportConteoVivoCsv() {
 }
 
 // ==================== CONTEOS DE MERCANCÍA (REVISIÓN Y APROBACIÓN ADMIN) ====================
+// ==================== RECEPCIÓN DE PEDIDOS / RESURTIDO (ADMIN + EMPLEADOS) ====================
+function getActiveResurtidoBranchId() {
+  const sel = $("sel-resurtido-sucursal");
+  if (sel && Number(sel.value || 0) > 0) return Number(sel.value);
+  if (state.selectedSucursalId > 0) return state.selectedSucursalId;
+  return state.sucursales.length ? Number(state.sucursales[0].id) : 0;
+}
+
+async function fetchResurtidoOnly(showToastMsg = false, silentStatus = false) {
+  const sid = getActiveResurtidoBranchId();
+  const stLbl = $("lbl-resurtido-status");
+  if (!sid) {
+    state.resurtidoRows = [];
+    state.resurtidoInvMap = {};
+    renderResurtidoAdmin();
+    return;
+  }
+  if (stLbl && !silentStatus) stLbl.textContent = "⏳ Consultando pedidos recibidos...";
+  try {
+    let rows = [];
+    try {
+      rows = await safeSelect(
+        "conteo_activo_sucursales",
+        `select=id,sucursal_id,codigo_barras,nombre,localizacion,zona,cantidad_contada,usuario,notas,ultima_actualizacion,tiene_foto,modo&sucursal_id=eq.${sid}&modo=eq.RESURTIDO&order=ultima_actualizacion.desc&limit=1000`
+      );
+    } catch (_eM) {
+      rows = [];
+    }
+    state.resurtidoRows = rows;
+
+    const invMap = {};
+    for (const it of state.inventario || []) {
+      if (Number(it.sucursal_id) === sid && it.codigo_barras) {
+        invMap[String(it.codigo_barras).trim().toLowerCase()] = it;
+      }
+    }
+    if (rows.length > 0) {
+      const cods = Array.from(new Set(rows.map((r) => String(r.codigo_barras || "").trim()).filter(Boolean)));
+      for (let i = 0; i < cods.length; i += 60) {
+        const chunk = cods.slice(i, i + 60).map((c) => `"${c.split('"').join('')}"`).join(",");
+        const fresh = await safeSelect(
+          "inventario_sucursales",
+          `select=codigo_barras,nombre,localizacion,existencia,precio_compra,precio_venta&sucursal_id=eq.${sid}&eliminado=eq.false&codigo_barras=in.(${encodeURIComponent(chunk)})`
+        );
+        for (const f of fresh) {
+          invMap[String(f.codigo_barras || "").trim().toLowerCase()] = f;
+        }
+      }
+    }
+    state.resurtidoInvMap = invMap;
+    renderResurtidoAdmin();
+
+    if (stLbl) {
+      const huboFin = rows.some((r) => String(r.notas || "").includes("[FINALIZADO]"));
+      const tagFin = huboFin ? " · ✅ RECEPCIÓN FINALIZADA POR EMPLEADO" : "";
+      stLbl.textContent = rows.length
+        ? `🚚 ${rows.length} registro(s) en recepción${tagFin} · ${new Date().toLocaleTimeString("es-MX")}`
+        : `⚪ Sin productos en recepción · ${new Date().toLocaleTimeString("es-MX")}`;
+    }
+    if (showToastMsg) {
+      toast(rows.length ? `🔄 Recepción actualizada (${rows.length} registros).` : "Sin productos pendientes de resurtido.");
+    }
+  } catch (err) {
+    if (stLbl) stLbl.textContent = `⚠ ${err.message}`;
+  }
+}
+
+function buildResurtidoEvaluado() {
+  const rows = state.resurtidoRows || [];
+  const invMap = state.resurtidoInvMap || {};
+  const agrupados = new Map();
+
+  for (const r of rows) {
+    const cod = String(r.codigo_barras || "").trim();
+    if (!cod) continue;
+    const key = cod.toLowerCase();
+    const cantRow = Math.round(Number(r.cantidad_contada || 0) * 1000) / 1000;
+    if (cantRow <= 0) continue;
+    const nomRow = String(r.nombre || "").trim();
+    const esDescReal = nomRow && nomRow.toLowerCase() !== key && !/^(no registrado|\[sin registrar\])/i.test(nomRow);
+    const usrRow = String(r.usuario || "").trim();
+    const locRow = String(r.localizacion || "").trim();
+    const tsRow = String(r.ultima_actualizacion || "");
+
+    if (!agrupados.has(key)) {
+      agrupados.set(key, {
+        id: r.id,
+        codigo: cod,
+        nombre: nomRow || cod,
+        tieneDescReal: esDescReal,
+        localizacion: locRow,
+        llegaron: cantRow,
+        usuarios: usrRow ? [usrRow] : [],
+        actualizado: tsRow || "—",
+        tieneFoto: Boolean(r.tiene_foto),
+        fotoRowId: r.tiene_foto ? r.id : 0
+      });
+    } else {
+      const g = agrupados.get(key);
+      g.llegaron = Math.round((g.llegaron + cantRow) * 1000) / 1000;
+      if (!g.tieneDescReal && esDescReal) { g.nombre = nomRow; g.tieneDescReal = true; }
+      if (!g.localizacion && locRow) g.localizacion = locRow;
+      if (usrRow && !g.usuarios.includes(usrRow)) g.usuarios.push(usrRow);
+      if (tsRow && tsRow > g.actualizado) g.actualizado = tsRow;
+      if (r.tiene_foto && !g.fotoRowId) { g.tieneFoto = true; g.fotoRowId = r.id; }
+    }
+  }
+
+  let piezasSumar = 0;
+  let nuevos = 0;
+  let costoTotal = 0;
+  const detalle = [];
+
+  for (const g of agrupados.values()) {
+    const ref = invMap[g.codigo.toLowerCase()];
+    const esNuevo = !ref;
+    const stockActual = ref ? Math.round(Number(ref.existencia || 0) * 1000) / 1000 : 0;
+    const nuevoStock = ref ? Math.round((stockActual + g.llegaron) * 1000) / 1000 : 0;
+    const cu = ref ? Number(ref.precio_compra || 0) : 0;
+    const costoEntrada = ref ? Math.round(g.llegaron * cu * 100) / 100 : 0;
+
+    if (esNuevo) {
+      nuevos++;
+    } else {
+      piezasSumar = Math.round((piezasSumar + g.llegaron) * 1000) / 1000;
+      costoTotal = Math.round((costoTotal + costoEntrada) * 100) / 100;
+    }
+
+    detalle.push({
+      id: g.id,
+      codigo: g.codigo,
+      nombre: (ref && ref.nombre) || g.nombre || g.codigo,
+      localizacion: (ref && ref.localizacion) || g.localizacion || "",
+      stock_actual: stockActual,
+      llegaron: g.llegaron,
+      nuevo_stock: nuevoStock,
+      costo_entrada: costoEntrada,
+      es_nuevo: esNuevo,
+      usuario: g.usuarios.join(", ") || "—",
+      actualizado: g.actualizado,
+      tiene_foto: g.tieneFoto,
+      foto_row_id: g.fotoRowId
+    });
+  }
+  return { detalle, piezasSumar, nuevos, costoTotal };
+}
+
+function renderResurtidoAdmin() {
+  const tbody = $("tbody-resurtido-vivo");
+  if (!tbody) return;
+  const ev = buildResurtidoEvaluado();
+
+  $("kr-skus").textContent = String(ev.detalle.length);
+  $("kr-piezas").textContent = `+${ev.piezasSumar}`;
+  $("kr-nuevos").textContent = String(ev.nuevos);
+  $("kr-costo").textContent = money(ev.costoTotal);
+
+  const chip = $("chip-resurtido");
+  if (chip) {
+    chip.textContent = ev.detalle.length > 0 ? `🚚 Recibir Pedido (${ev.detalle.length})` : "🚚 Recibir Pedido";
+  }
+
+  const hasRows = ev.detalle.length > 0;
+  $("btn-res-aplicar").disabled = !hasRows;
+  $("btn-res-vaciar").disabled = !hasRows;
+
+  if (!hasRows) {
+    const sid = getActiveResurtidoBranchId();
+    const nomSuc = sid ? sucursalName(sid) : "esta sucursal";
+    tbody.innerHTML = `<tr><td colspan="9" class="empty-state">⚪ No hay mercancía en recepción para <b>${esc(nomSuc)}</b>.<br>Escanea arriba los productos que llegaron del distribuidor (o pídele a tus empleados que usen <b>🚚 Recibir Pedido</b>) y al finalizar se <b>SUMARÁN</b> al stock actual.</td></tr>`;
+    return;
+  }
+
+  const sid = getActiveResurtidoBranchId();
+  tbody.innerHTML = ev.detalle
+    .map((it, idx) => {
+      const horaTxt = String(it.actualizado || "").slice(11, 19) || it.actualizado;
+      const fotoBtn = it.tiene_foto && it.foto_row_id
+        ? `<button type="button" class="btn btn-cyan btn-xs" title="Ver foto" data-res-foto="${idx}">📷</button>`
+        : "";
+      const accionHtml = it.es_nuevo
+        ? `<div class="inv-actions">${fotoBtn}<button type="button" class="btn btn-accent btn-xs" data-res-add="${idx}">➕ Agregar</button></div>`
+        : `<div class="inv-actions">${fotoBtn}<span style="color:#059669;font-size:11.5px;font-weight:700;">✔ Sumar</span></div>`;
+      return `<tr>
+        <td><code>${esc(it.codigo)}</code></td>
+        <td><b>${esc(it.nombre)}</b>${it.es_nuevo ? ` <span class="badge badge-warn">⚠ No registrado</span>` : ""}</td>
+        <td class="num">${it.es_nuevo ? "" : it.stock_actual}</td>
+        <td class="num ${it.es_nuevo ? "" : "dif-pos"}">${it.es_nuevo ? "" : `<b>+${it.llegaron}</b>`}</td>
+        <td class="num">${it.es_nuevo ? "" : `<b>${it.nuevo_stock}</b>`}</td>
+        <td class="num">${it.es_nuevo ? "" : money(it.costo_entrada)}</td>
+        <td>${esc(it.usuario)}</td>
+        <td>${esc(horaTxt)}</td>
+        <td>${accionHtml}</td>
+      </tr>`;
+    })
+    .join("");
+
+  tbody.querySelectorAll("button[data-res-foto]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const it = ev.detalle[Number(btn.dataset.resFoto)];
+      if (it && it.foto_row_id) openConteoFotoModal(it.foto_row_id, it.nombre, it.codigo, it.usuario);
+    });
+  });
+
+  tbody.querySelectorAll("button[data-res-add]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const it = ev.detalle[Number(btn.dataset.resAdd)];
+      if (!it) return;
+      const nomSug = it.nombre && it.nombre !== it.codigo && !/^(no registrado|\[sin registrar\])/i.test(it.nombre) ? it.nombre : "";
+      openNewProductModal({
+        sucursal_id: sid,
+        codigo_barras: it.codigo,
+        nombre: nomSug,
+        existencia: Number(it.llegaron || 0),
+        localizacion: it.localizacion || "",
+        fromResurtido: true
+      });
+    });
+  });
+}
+
+function updateResPickPreview() {
+  const it = state.resPickItem;
+  if (!it) return;
+  const qty = Math.max(0, Math.round(Number($("res-pick-qty").value || 0) * 1000) / 1000);
+  const actual = Math.round(Number(it.existencia || 0) * 1000) / 1000;
+  const nuevo = Math.round((actual + qty) * 1000) / 1000;
+  $("res-pick-preview").textContent = `Stock final al aplicar: ${actual} + ${qty} = ${nuevo}`;
+}
+
+function showAdminResurtidoPick(prod) {
+  state.resPickItem = prod;
+  $("res-search-results").classList.add("hidden");
+  $("res-pick-name").textContent = prod.nombre || prod.codigo_barras;
+  $("res-pick-meta").textContent = `Código: ${prod.codigo_barras} · Stock actual: ${Number(prod.existencia || 0)} · Ubicación: ${prod.localizacion || "—"}`;
+  $("res-pick-qty").value = "1";
+  updateResPickPreview();
+  $("res-pick-card").classList.remove("hidden");
+  setTimeout(() => {
+    $("res-pick-qty").focus();
+    try { $("res-pick-qty").select(); } catch (_e) {}
+  }, 40);
+}
+
+function hideAdminResurtidoPick() {
+  state.resPickItem = null;
+  $("res-pick-card").classList.add("hidden");
+}
+
+async function searchAdminResurtidoProduct(rawQuery, autoPickExact = false) {
+  const sid = getActiveResurtidoBranchId();
+  const q = String(rawQuery || "").trim();
+  const dd = $("res-search-results");
+  if (!sid || !q) {
+    dd.classList.add("hidden");
+    return;
+  }
+  try {
+    const cleanQ = q.replace(/[(),*"]/g, "").trim();
+    const orExpr = `codigo_barras.ilike.*${cleanQ}*,clave_alterna.ilike.*${cleanQ}*,nombre.ilike.*${cleanQ}*`;
+    const rows = await safeSelect(
+      "inventario_sucursales",
+      `select=codigo_barras,clave_alterna,nombre,existencia,precio_compra,precio_venta,localizacion&sucursal_id=eq.${sid}&eliminado=eq.false&or=(${encodeURIComponent(orExpr)})&order=nombre.asc&limit=12`
+    );
+    const exact = rows.find(
+      (r) => String(r.codigo_barras || "").trim().toLowerCase() === q.toLowerCase() || String(r.clave_alterna || "").trim().toLowerCase() === q.toLowerCase()
+    );
+    if (autoPickExact && exact) {
+      $("res-inp-scan").value = "";
+      showAdminResurtidoPick(exact);
+      return;
+    }
+    if (!rows.length) {
+      dd.innerHTML = `<div class="search-result-item"><span>No se encontró "${esc(q)}" en ${esc(sucursalName(sid))}.</span></div>`;
+      dd.classList.remove("hidden");
+      return;
+    }
+    dd.innerHTML = rows
+      .map(
+        (r, i) => `<div class="search-result-item" data-res-sr="${i}">
+          <div><b>${esc(r.nombre)}</b><div class="sub">${esc(r.codigo_barras)} · Stock actual: <b>${Number(r.existencia || 0)}</b></div></div>
+          <span class="badge badge-ok">Elegir</span>
+        </div>`
+      )
+      .join("");
+    dd.classList.remove("hidden");
+    dd.querySelectorAll("[data-res-sr]").forEach((el) => {
+      el.addEventListener("click", () => {
+        const hit = rows[Number(el.dataset.resSr)];
+        if (hit) {
+          $("res-inp-scan").value = "";
+          showAdminResurtidoPick(hit);
+        }
+      });
+    });
+  } catch (err) {
+    toast(`⚠ Error buscando producto: ${err.message}`);
+  }
+}
+
+async function addAdminResurtidoPickToQueue() {
+  const sid = getActiveResurtidoBranchId();
+  const prod = state.resPickItem;
+  if (!sid || !prod) return;
+  const qty = Math.round(Number($("res-pick-qty").value || 0) * 1000) / 1000;
+  if (!qty || qty <= 0) {
+    toast("⚠ Ingresa una cantidad mayor a 0.");
+    $("res-pick-qty").focus();
+    return;
+  }
+
+  const cod = String(prod.codigo_barras || "").trim();
+  const btn = $("btn-res-pick-add");
+  btn.disabled = true;
+  try {
+    const prevAdmin = (state.resurtidoRows || []).find(
+      (r) => String(r.codigo_barras || "").trim().toLowerCase() === cod.toLowerCase() && String(r.usuario || "").toUpperCase() === "ADMIN"
+    );
+    const totalAdmin = prevAdmin ? Math.round((Number(prevAdmin.cantidad_contada || 0) + qty) * 1000) / 1000 : qty;
+    const ahora = nowISOFull();
+    await window.sivenClient.request("conteo_activo_sucursales?on_conflict=sucursal_id,codigo_barras,usuario,modo", {
+      method: "POST",
+      headers: { Prefer: "resolution=merge-duplicates,return=minimal" },
+      body: [{
+        sucursal_id: sid,
+        codigo_barras: cod,
+        nombre: String(prod.nombre || cod).slice(0, 220),
+        localizacion: String(prod.localizacion || "").slice(0, 200),
+        zona: "Recepción de Pedido",
+        cantidad_contada: totalAdmin,
+        usuario: "ADMIN",
+        modo: "RESURTIDO",
+        notas: "",
+        ultima_actualizacion: ahora
+      }]
+    });
+    hideAdminResurtidoPick();
+    toast(`✅ +${qty} ${prod.nombre} agregado a la recepción.`);
+    await fetchResurtidoOnly(false, true);
+  } catch (err) {
+    toast(`⚠ Error al agregar a recepción: ${err.message}`);
+  } finally {
+    btn.disabled = false;
+  }
+}
+
+async function aplicarResurtidoVivo() {
+  const sid = getActiveResurtidoBranchId();
+  if (!sid) return;
+  const ev = buildResurtidoEvaluado();
+  const registrados = ev.detalle.filter((x) => !x.es_nuevo && Number(x.llegaron || 0) > 0);
+  if (!ev.detalle.length) return;
+  if (!registrados.length) {
+    toast("⚠ Todos los productos en lista son nuevos. Regístralos primero con ➕ Agregar.");
+    return;
+  }
+
+  const nomSuc = sucursalName(sid);
+  const msg =
+    `¿FINALIZAR RECEPCIÓN Y SUMAR AL INVENTARIO de "${nomSuc}"?\n\n` +
+    `• Productos registrados a SUMAR: ${registrados.length}\n` +
+    `• Total de piezas nuevas a sumar: +${ev.piezasSumar}\n` +
+    `• Costo estimado de entrada: ${money(ev.costoTotal)}\n` +
+    (ev.nuevos > 0 ? `• ⚠ ${ev.nuevos} producto(s) sin registrar no se sumarán hasta que los agregues.\n\n` : "\n") +
+    `Ejemplo: si había 5 piezas y llegaron 20, el inventario quedará en 25.`;
+  if (!window.confirm(msg)) return;
+
+  const btn = $("btn-res-aplicar");
+  const prevTxt = btn.textContent;
+  btn.disabled = true;
+  btn.textContent = "⏳ Sumando al inventario...";
+
+  try {
+    const resRpc = await window.sivenClient.applyResurtidoAtomic(sid);
+
+    if (resRpc && resRpc.ok) {
+      toast(`✅ Resurtido ${resRpc.folio} aplicado: +${resRpc.piezas_sumadas} piezas sumadas en ${resRpc.actualizados} producto(s).`);
+    } else {
+      const ahora = nowISOFull();
+      let actualizados = 0;
+      for (const it of registrados) {
+        const fresh = await safeSelect(
+          "inventario_sucursales",
+          `select=id,existencia&sucursal_id=eq.${sid}&codigo_barras=eq.${encodeURIComponent(it.codigo)}&eliminado=eq.false&limit=1`
+        );
+        if (fresh && fresh[0]) {
+          const nuevoStock = Math.round((Number(fresh[0].existencia || 0) + Number(it.llegaron || 0)) * 1000) / 1000;
+          await window.sivenClient.update("inventario_sucursales", `id=eq.${fresh[0].id}`, {
+            existencia: nuevoStock,
+            actualizado_por_admin: true,
+            ultima_actualizacion: ahora
+          });
+          actualizados++;
+        }
+      }
+      const folio = `RES-MOV-${String(Date.now()).slice(-6)}`;
+      await window.sivenClient.insert("giros_datos_nube", {
+        sucursal_id: sid,
+        giro: "COMPRAS_AUDITORIA",
+        tipo_registro: "RESURTIDO",
+        clave_registro: folio,
+        datos_json: JSON.stringify({
+          folio,
+          fecha: ahora.slice(0, 16),
+          origen: "RESURTIDO_PWA",
+          estado: "APLICADO",
+          actualizados,
+          total_piezas_sumadas: ev.piezasSumar,
+          costo_total: ev.costoTotal,
+          detalle: registrados
+        }),
+        eliminado: false,
+        ultima_actualizacion: ahora
+      });
+      await window.sivenClient.delete("conteo_activo_sucursales", `sucursal_id=eq.${sid}&modo=eq.RESURTIDO`);
+      toast(`✅ Resurtido ${folio} aplicado: +${ev.piezasSumar} piezas sumadas en ${actualizados} producto(s).`);
+    }
+
+    state.invBajoCache = null;
+    await Promise.all([fetchResurtidoOnly(false), fetchInventarioCloud(state.invPage), fetchInventarioKpiSummary()]);
+    renderKpisAndRanking();
+  } catch (err) {
+    toast(`⚠ Error al aplicar resurtido: ${err.message}`);
+  } finally {
+    btn.disabled = false;
+    btn.textContent = prevTxt;
+  }
+}
+
+async function vaciarResurtidoVivo() {
+  const sid = getActiveResurtidoBranchId();
+  if (!sid || !state.resurtidoRows.length) return;
+  if (!window.confirm(`¿Descartar la recepción de pedido de "${sucursalName(sid)}" SIN sumar nada al inventario?`)) return;
+  try {
+    await window.sivenClient.delete("conteo_activo_sucursales", `sucursal_id=eq.${sid}&modo=eq.RESURTIDO`);
+    toast("🗑 Recepción descartada sin afectar el inventario.");
+    await fetchResurtidoOnly(false);
+  } catch (err) {
+    toast(`⚠ Error al descartar: ${err.message}`);
+  }
+}
+
+function exportResurtidoCsv() {
+  const ev = buildResurtidoEvaluado();
+  if (!ev.detalle.length) {
+    toast("No hay productos en recepción para exportar.");
+    return;
+  }
+  const lines = ['"Codigo","Producto","Stock Actual","Llegaron","Nuevo Stock","Costo Entrada","Recibio","Hora"'];
+  for (const it of ev.detalle) {
+    lines.push([
+      it.codigo,
+      it.nombre,
+      it.es_nuevo ? "" : it.stock_actual,
+      it.es_nuevo ? "" : it.llegaron,
+      it.es_nuevo ? "" : it.nuevo_stock,
+      it.es_nuevo ? "" : it.costo_entrada,
+      it.usuario,
+      it.actualizado
+    ].map((v) => `"${String(v).replace(/"/g, '""')}"`).join(","));
+  }
+  const blob = new Blob(["\uFEFF" + lines.join("\n")], { type: "text/csv;charset=utf-8;" });
+  const a = document.createElement("a");
+  a.href = URL.createObjectURL(blob);
+  a.download = `SIVEN_Resurtido_Sucursal_${getActiveResurtidoBranchId()}.csv`;
+  a.click();
+  toast("📗 Excel CSV de recepción descargado.");
+}
+
 function renderConteosAdmin() {
   const tbody = $("tbody-conteos");
   if (!tbody) return;
@@ -1973,7 +2480,8 @@ function openNewProductModal(prefill = null) {
   }
   const pf = prefill && typeof prefill === "object" ? prefill : {};
   const fromConteo = Boolean(pf.fromConteo);
-  $("ep-mode").value = fromConteo ? "from_conteo" : "create";
+  const fromResurtido = Boolean(pf.fromResurtido);
+  $("ep-mode").value = fromResurtido ? "from_resurtido" : (fromConteo ? "from_conteo" : "create");
   $("ep-id").value = "";
   $("ep-orig-codigo").value = "";
   $("ep-orig-sucursal").value = "";
@@ -1981,7 +2489,7 @@ function openNewProductModal(prefill = null) {
   $("ep-submit-btn").textContent = "💾 Agregar Producto en Supabase";
 
   populateProductSucursalSelect(pf.sucursal_id || state.selectedSucursalId);
-  $("ep-sucursal").disabled = fromConteo;
+  $("ep-sucursal").disabled = fromConteo || fromResurtido;
 
   $("ep-codigo").value = pf.codigo_barras || "";
   $("ep-alt").value = pf.clave_alterna || "";
@@ -2228,6 +2736,9 @@ async function saveEditProduct(e) {
     if (mode === "from_conteo" || state.activeTab === "conteos") {
       await fetchActiveCountOnly(false);
     }
+    if (mode === "from_resurtido" || state.activeTab === "resurtido") {
+      await fetchResurtidoOnly(false);
+    }
   } catch (err) {
     toast(`⚠ Error al guardar: ${err.message}`);
   } finally {
@@ -2429,6 +2940,9 @@ function handleAdminBarcodeHit(rawValue) {
   if (tgt === "ep_codigo") {
     $("ep-codigo").value = raw;
     $("ep-nombre").focus();
+  } else if (tgt === "res_scan") {
+    $("res-inp-scan").value = raw;
+    searchAdminResurtidoProduct(raw, true);
   } else {
     $("inp-busq-inv").value = raw;
     fetchInventarioCloud(0);
@@ -2597,6 +3111,8 @@ function switchTab(tabName) {
   }
   if (tabName === "conteos") {
     fetchActiveCountOnly(false, true);
+  } else if (tabName === "resurtido") {
+    fetchResurtidoOnly(false, true);
   }
 }
 
@@ -2736,6 +3252,51 @@ function bindEvents() {
   $("btn-cv-aprobar-sin").addEventListener("click", () => aprobarConteoVivo(false));
   $("btn-cv-vaciar").addEventListener("click", vaciarConteoVivo);
   $("btn-cv-csv").addEventListener("click", exportConteoVivoCsv);
+
+  // Eventos de Recepción de Pedidos (Resurtido)
+  $("sel-resurtido-sucursal").addEventListener("change", () => fetchResurtidoOnly(false));
+  $("btn-ref-resurtido").addEventListener("click", () => fetchResurtidoOnly(true));
+  $("chk-live-resurtido").addEventListener("change", (e) => {
+    clearInterval(state.resurtidoTimer);
+    if (e.target.checked) {
+      fetchResurtidoOnly(false, true);
+      state.resurtidoTimer = setInterval(() => {
+        if (state.activeTab === "resurtido") fetchResurtidoOnly(false, true);
+      }, 5000);
+      toast("🚚 Resurtido en vivo activado (cada 5s · ligero).");
+    } else {
+      toast("Auto-refresco de resurtido detenido.");
+    }
+  });
+  $("btn-res-scan-cam").addEventListener("click", () => openBarcodeScanner("res_scan"));
+  $("btn-res-buscar").addEventListener("click", () => searchAdminResurtidoProduct($("res-inp-scan").value, true));
+  $("res-inp-scan").addEventListener("input", (e) => {
+    const v = e.target.value.trim();
+    clearTimeout(e.target._resT);
+    if (!v) { $("res-search-results").classList.add("hidden"); return; }
+    e.target._resT = setTimeout(() => searchAdminResurtidoProduct(v, false), 220);
+  });
+  $("res-inp-scan").addEventListener("keydown", (e) => {
+    if (e.key === "Enter") {
+      e.preventDefault();
+      searchAdminResurtidoProduct($("res-inp-scan").value, true);
+    }
+  });
+  $("res-pick-qty").addEventListener("input", updateResPickPreview);
+  $("res-pick-qty").addEventListener("keydown", (e) => {
+    if (e.key === "Enter") {
+      e.preventDefault();
+      addAdminResurtidoPickToQueue();
+    }
+  });
+  $("btn-res-q1").addEventListener("click", () => { $("res-pick-qty").value = String(Math.round((Number($("res-pick-qty").value || 0) + 1) * 1000) / 1000); updateResPickPreview(); });
+  $("btn-res-q5").addEventListener("click", () => { $("res-pick-qty").value = String(Math.round((Number($("res-pick-qty").value || 0) + 5) * 1000) / 1000); updateResPickPreview(); });
+  $("btn-res-q10").addEventListener("click", () => { $("res-pick-qty").value = String(Math.round((Number($("res-pick-qty").value || 0) + 10) * 1000) / 1000); updateResPickPreview(); });
+  $("btn-res-pick-cancel").addEventListener("click", hideAdminResurtidoPick);
+  $("btn-res-pick-add").addEventListener("click", addAdminResurtidoPickToQueue);
+  $("btn-res-aplicar").addEventListener("click", aplicarResurtidoVivo);
+  $("btn-res-vaciar").addEventListener("click", vaciarResurtidoVivo);
+  $("btn-res-csv").addEventListener("click", exportResurtidoCsv);
   $("chk-live-conteo").addEventListener("change", (e) => {
     clearInterval(state.liveConteoTimer);
     if (e.target.checked) {

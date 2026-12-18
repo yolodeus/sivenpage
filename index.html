@@ -127,7 +127,7 @@
         <div class="brand-inline">
           <img src="./icons/logo-siven.png" alt="SIVEN" />
           <div>
-            <div class="brand-title">CONTEO DE MERCANCÍA</div>
+            <div id="emp-hdr-title" class="brand-title">CONTEO DE MERCANCÍA</div>
             <div id="emp-hdr-sub" class="brand-sub">Sucursal · Empleado</div>
           </div>
         </div>
@@ -149,9 +149,15 @@
     </header>
 
     <main class="emp-main">
+      <!-- Selector de Modo: Conteo / Auditoría vs Recibir Pedido (Resurtido) -->
+      <div class="work-mode-tabs">
+        <button type="button" id="btn-emp-work-conteo" class="work-mode-btn active">📋 Conteo / Auditoría</button>
+        <button type="button" id="btn-emp-work-resurtido" class="work-mode-btn is-resurtido">🚚 Recibir Pedido (Resurtido)</button>
+      </div>
+
       <!-- Aviso de modo ciego -->
-      <div class="blind-banner">
-        <span>🔒 <b>Modo Conteo Ciego:</b> escanea y cuenta lo físico en anaquel.</span>
+      <div id="emp-blind-banner" class="blind-banner">
+        <span id="emp-blind-text">🔒 <b>Modo Conteo Ciego:</b> escanea y cuenta lo físico en anaquel.</span>
         <span id="emp-cat-badge" class="badge badge-ok">0 artículos</span>
       </div>
 
@@ -205,6 +211,7 @@
         <div id="emp-last-label" class="last-scanned-label">📦 PRODUCTO ESCANEADO — INGRESA CANTIDAD</div>
         <div id="emp-last-name" class="last-scanned-name">—</div>
         <div id="emp-last-meta" class="last-scanned-meta">Código: — · Ubicación: —</div>
+        <div id="emp-last-other-warn" class="other-emp-warn hidden"></div>
         <div class="qty-stepper">
           <button type="button" id="btn-last-minus" class="qty-btn minus">−</button>
           <input id="inp-last-qty" type="number" step="0.001" min="0.001" inputmode="decimal" class="qty-input-big" value="1" />
@@ -233,11 +240,11 @@
       <!-- Resumen de Conteo Actual -->
       <div class="count-summary-grid">
         <div class="kpi-card">
-          <div class="kpi-label">📦 Productos Contados</div>
+          <div id="emp-kpi-skus-lbl" class="kpi-label">📦 Productos Contados</div>
           <div id="emp-kpi-skus" class="kpi-value c-cyan">0</div>
         </div>
         <div class="kpi-card">
-          <div class="kpi-label">🔢 Total de Piezas</div>
+          <div id="emp-kpi-piezas-lbl" class="kpi-label">🔢 Total de Piezas</div>
           <div id="emp-kpi-piezas" class="kpi-value c-ok">0</div>
         </div>
       </div>
@@ -245,7 +252,7 @@
       <!-- Tabla Editable de Productos Contados -->
       <section class="section-card">
         <div class="section-header">
-          <h2 class="section-title">📋 Tu Tabla de Conteo (editable si te equivocas)</h2>
+          <h2 id="emp-table-title" class="section-title">📋 Tu Tabla de Conteo (editable si te equivocas)</h2>
           <button type="button" id="btn-emp-clear-draft" class="btn btn-soft btn-sm">🗑 Limpiar</button>
         </div>
         <div id="emp-empty-table" class="empty-state">
@@ -380,6 +387,7 @@
         <button type="button" class="tab-chip active" data-tab="resumen" id="chip-resumen">📊 Resumen & Ranking</button>
         <button type="button" class="tab-chip" data-tab="inventario" id="chip-inventario">📦 Inventario y Precios</button>
         <button type="button" class="tab-chip" data-tab="conteos" id="chip-conteos">📋 Conteos / Auditorías</button>
+        <button type="button" class="tab-chip" data-tab="resurtido" id="chip-resurtido">🚚 Recibir Pedido</button>
         <button type="button" class="tab-chip hidden" data-tab="farmacia" id="chip-farmacia">💊 Farmacias / Vigencias</button>
         <button type="button" class="tab-chip hidden" data-tab="abarrotes" id="chip-abarrotes">🛒 Abarrotes / FEFO</button>
         <button type="button" class="tab-chip" data-tab="clientes" id="chip-clientes">👥 Clientes y Puntos</button>
@@ -577,7 +585,104 @@
       </section>
 
       <!-- TAB 3: FARMACIA -->
-      <section id="tab-farmacia" class="tab-panel hidden">
+            <!-- TAB DEDICADA: RECEPCIÓN DE PEDIDOS / RESURTIDO (SUMA AL INVENTARIO EXISTENTE) -->
+      <section id="tab-resurtido" class="tab-panel hidden">
+        <div class="section-card">
+          <div class="section-header">
+            <h2 class="section-title">🚚 Recibir Pedido / Resurtido (Suma al Stock Actual)</h2>
+            <div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center;">
+              <label style="display:flex;align-items:center;gap:5px;font-size:12px;font-weight:700;color:#071525;">
+                <input type="checkbox" id="chk-live-resurtido" /> En vivo (5s · ligero)
+              </label>
+              <button type="button" id="btn-ref-resurtido" class="btn btn-cyan btn-sm">🔄 Actualizar</button>
+            </div>
+          </div>
+
+          <div class="live-count-bar">
+            <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;flex:1;">
+              <label for="sel-resurtido-sucursal" style="font-weight:800;font-size:12.5px;color:#071525;">🏢 Sucursal que recibe:</label>
+              <select id="sel-resurtido-sucursal" style="padding:7px 10px;border:1.5px solid #00a8cc;border-radius:9px;font-weight:700;font-size:13px;background:#fff;min-width:210px;"></select>
+            </div>
+            <span id="lbl-resurtido-status" style="font-size:11.5px;color:#475569;font-weight:600;">Escanea o recibe mercancía de tus proveedores</span>
+          </div>
+
+          <!-- Escaneo / Captura Directa del Dueño para Resurtido -->
+          <div style="background:#f8fbfd;border:1px solid #cbd5e1;border-radius:11px;padding:10px 12px;margin-bottom:12px;">
+            <div style="font-size:12px;font-weight:800;color:#0b5d7a;margin-bottom:6px;">
+              📷 Escanear o buscar producto que llegó del proveedor (Dueño / Admin):
+            </div>
+            <div class="toolbar-inline" style="margin-bottom:4px;">
+              <input id="res-inp-scan" type="search" placeholder="Código de barras o nombre del producto (ej. Cheetos Naranja)..." autocomplete="off" />
+              <button type="button" id="btn-res-scan-cam" class="btn btn-cyan btn-sm">📷 Escanear</button>
+              <button type="button" id="btn-res-buscar" class="btn btn-primary btn-sm">🔍 Buscar</button>
+            </div>
+            <div id="res-search-results" class="search-results-dropdown hidden"></div>
+
+            <div id="res-pick-card" class="res-pick-card hidden">
+              <div id="res-pick-name" class="res-pick-title">—</div>
+              <div id="res-pick-meta" class="res-pick-meta">Código: — · Stock actual: 0</div>
+              <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;">
+                <label for="res-pick-qty" style="font-size:12.5px;font-weight:800;color:#071525;">Cantidad nueva que llegó:</label>
+                <input id="res-pick-qty" type="number" step="0.001" min="0.001" inputmode="decimal" value="1" style="width:110px;padding:8px 10px;border:2px solid #00a8cc;border-radius:8px;font-size:16px;font-weight:800;text-align:center;" />
+                <button type="button" id="btn-res-q1" class="btn btn-soft btn-sm">+1</button>
+                <button type="button" id="btn-res-q5" class="btn btn-soft btn-sm">+5</button>
+                <button type="button" id="btn-res-q10" class="btn btn-soft btn-sm">+10</button>
+              </div>
+              <div id="res-pick-preview" class="res-pick-preview">Stock final al aplicar: 0</div>
+              <div style="display:flex;gap:8px;margin-top:10px;justify-content:flex-end;">
+                <button type="button" id="btn-res-pick-cancel" class="btn btn-soft btn-sm">✕ Cancelar</button>
+                <button type="button" id="btn-res-pick-add" class="btn btn-accent btn-sm">✔ Agregar a Recepción</button>
+              </div>
+            </div>
+          </div>
+
+          <div class="live-count-kpis">
+            <div class="kpi-card">
+              <div class="kpi-label">📦 Productos en Pedido</div>
+              <div id="kr-skus" class="kpi-value c-cyan">0</div>
+            </div>
+            <div class="kpi-card">
+              <div class="kpi-label">➕ Piezas a Sumar</div>
+              <div id="kr-piezas" class="kpi-value c-ok">+0</div>
+            </div>
+            <div class="kpi-card">
+              <div class="kpi-label">⚠ Sin Registrar</div>
+              <div id="kr-nuevos" class="kpi-value c-danger">0</div>
+            </div>
+            <div class="kpi-card">
+              <div class="kpi-label">💰 Costo Entrada ($)</div>
+              <div id="kr-costo" class="kpi-value c-purple">$0.00</div>
+            </div>
+          </div>
+
+          <div class="table-wrap">
+            <table class="siven-table">
+              <thead>
+                <tr>
+                  <th>Código</th>
+                  <th>Producto</th>
+                  <th class="num">Stock Actual</th>
+                  <th class="num">+ Llegaron</th>
+                  <th class="num">Nuevo Stock</th>
+                  <th class="num">Costo Entrada</th>
+                  <th>Recibió</th>
+                  <th>Hora</th>
+                  <th>Acción</th>
+                </tr>
+              </thead>
+              <tbody id="tbody-resurtido-vivo"></tbody>
+            </table>
+          </div>
+
+          <div style="display:flex;gap:8px;flex-wrap:wrap;justify-content:flex-end;margin-top:12px;">
+            <button type="button" id="btn-res-csv" class="btn btn-soft btn-sm">📗 Exportar CSV</button>
+            <button type="button" id="btn-res-vaciar" class="btn btn-danger btn-sm">🗑 Descartar</button>
+            <button type="button" id="btn-res-aplicar" class="btn btn-accent btn-sm">✔ Finalizar y Sumar al Inventario</button>
+          </div>
+        </div>
+      </section>
+
+<section id="tab-farmacia" class="tab-panel hidden">
         <div class="section-card">
           <div class="section-header">
             <h2 class="section-title">💊 Farmacia — Caducidades FEFO, Controlados y Recetas</h2>

@@ -505,7 +505,7 @@ class SivenSupabaseClient {
   }
 
   // ==================== CONTEO ACTIVO INCREMENTAL (BAJO CONSUMO DE MEGAS) ====================
-  async saveActiveCountIncremental(zona, notas, itemsDelta, deletedCodes = []) {
+  async saveActiveCountIncremental(zona, notas, itemsDelta, deletedCodes = [], modo = "CONTEO") {
     if (!this.empSession) throw new Error("Sesión de empleado no activa.");
     const emp = this.empSession;
 
@@ -520,7 +520,8 @@ class SivenSupabaseClient {
           p_zona: zona || "Conteo General",
           p_notas: notas || "",
           p_items: itemsDelta || [],
-          p_eliminados: deletedCodes || []
+          p_eliminados: deletedCodes || [],
+          p_modo: String(modo || "CONTEO").toUpperCase() === "RESURTIDO" ? "RESURTIDO" : "CONTEO"
         })
       });
       if (res.ok) {
@@ -542,11 +543,12 @@ class SivenSupabaseClient {
     const ahora = `${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())} ${pad(now.getHours())}:${pad(now.getMinutes())}:${pad(now.getSeconds())}`;
 
     const empUsrUpper = String(emp.usuario || "EMPLEADO").trim().toUpperCase().slice(0, 80);
+    const modoNorm = String(modo || "CONTEO").toUpperCase() === "RESURTIDO" ? "RESURTIDO" : "CONTEO";
 
     if (Array.isArray(deletedCodes) && deletedCodes.length > 0) {
       for (const codDel of deletedCodes) {
         await this.request(
-          `conteo_activo_sucursales?sucursal_id=eq.${emp.sucursal_id}&codigo_barras=eq.${encodeURIComponent(codDel)}&usuario=eq.${encodeURIComponent(empUsrUpper)}`,
+          `conteo_activo_sucursales?sucursal_id=eq.${emp.sucursal_id}&codigo_barras=eq.${encodeURIComponent(codDel)}&usuario=eq.${encodeURIComponent(empUsrUpper)}&modo=eq.${modoNorm}`,
           { method: "DELETE", forceAnon: true }
         );
       }
@@ -565,6 +567,7 @@ class SivenSupabaseClient {
             zona: String(zona || "Conteo General").slice(0, 150),
             cantidad_contada: Math.round(Number(it.cantidad || 0) * 1000) / 1000,
             usuario: empUsrUpper,
+            modo: modoNorm,
             notas: String(notas || "").slice(0, 400),
             ultima_actualizacion: ahora
           };
@@ -575,7 +578,7 @@ class SivenSupabaseClient {
           return rowObj;
         });
       if (rows.length > 0) {
-        await this.request("conteo_activo_sucursales?on_conflict=sucursal_id,codigo_barras,usuario", {
+        await this.request("conteo_activo_sucursales?on_conflict=sucursal_id,codigo_barras,usuario,modo", {
           method: "POST",
           forceAnon: true,
           headers: { Prefer: "resolution=merge-duplicates,return=minimal" },
@@ -590,6 +593,90 @@ class SivenSupabaseClient {
       eliminados: (deletedCodes || []).length,
       hora: ahora.slice(11, 19)
     };
+  }
+
+  async fetchOtherScannedCodes(modo = "CONTEO") {
+    if (!this.empSession) return {};
+    const emp = this.empSession;
+    const modoNorm = String(modo || "CONTEO").toUpperCase() === "RESURTIDO" ? "RESURTIDO" : "CONTEO";
+    try {
+      const res = await fetch(`${this.url}/rest/v1/rpc/siven_pwa_codigos_escaneados_otros`, {
+        method: "POST",
+        headers: this.getHeaders({}, true),
+        body: JSON.stringify({
+          p_usuario: emp.usuario,
+          p_password: emp.password,
+          p_modo: modoNorm
+        })
+      });
+      if (!res.ok) return {};
+      const data = await res.json();
+      const map = {};
+      if (Array.isArray(data)) {
+        for (const it of data) {
+          const k = String((it && it.codigo_barras) || "").trim().toLowerCase();
+          if (k) {
+            map[k] = {
+              usuarios: Array.isArray(it.usuarios) ? it.usuarios : [],
+              hora: String(it.hora || "")
+            };
+          }
+        }
+      }
+      return map;
+    } catch (_e) {
+      return {};
+    }
+  }
+
+  async checkCodeScannedByOther(codigo, modo = "CONTEO") {
+    if (!this.empSession || !codigo) return { ya_escaneado: false, usuarios: [], hora: "" };
+    const emp = this.empSession;
+    const modoNorm = String(modo || "CONTEO").toUpperCase() === "RESURTIDO" ? "RESURTIDO" : "CONTEO";
+    try {
+      const res = await fetch(`${this.url}/rest/v1/rpc/siven_pwa_verificar_escaneo_otro`, {
+        method: "POST",
+        headers: this.getHeaders({}, true),
+        body: JSON.stringify({
+          p_usuario: emp.usuario,
+          p_password: emp.password,
+          p_codigo: String(codigo).trim(),
+          p_modo: modoNorm
+        })
+      });
+      if (!res.ok) return { ya_escaneado: false, usuarios: [], hora: "" };
+      const data = await res.json();
+      if (data && data.ok) {
+        return {
+          ya_escaneado: Boolean(data.ya_escaneado),
+          usuarios: Array.isArray(data.usuarios) ? data.usuarios : [],
+          hora: String(data.hora || "")
+        };
+      }
+      return { ya_escaneado: false, usuarios: [], hora: "" };
+    } catch (_e) {
+      return { ya_escaneado: false, usuarios: [], hora: "" };
+    }
+  }
+
+  async applyResurtidoAtomic(sucursalId) {
+    const sid = Number(sucursalId || 0);
+    if (!sid) throw new Error("Sucursal inválida.");
+    const res = await fetch(`${this.url}/rest/v1/rpc/siven_pwa_aplicar_resurtido`, {
+      method: "POST",
+      headers: this.getHeaders({}),
+      body: JSON.stringify({ p_sucursal_id: sid })
+    });
+    if (res.ok) {
+      const data = await res.json();
+      if (data && data.ok) return data;
+      throw new Error((data && data.mensaje) || "No se pudo aplicar el resurtido.");
+    }
+    const errJ = await res.json().catch(() => ({}));
+    if (res.status === 404 || errJ.code === "PGRST202") {
+      return null;
+    }
+    throw new Error(errJ.message || `Error HTTP ${res.status} al aplicar resurtido.`);
   }
 
   async delete(table, filterQuery) {

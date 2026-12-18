@@ -19,6 +19,9 @@ window.SivenConteoMovil = (function () {
     byCode: {},        // mapa normalizado codigo -> item
     counts: {},        // { codigo: { codigo, nombre, localizacion, departamento, cantidad, actualizado_en, no_en_catalogo, dirty, synced } }
     deletedCodes: [],  // códigos que estaban sincronizados y el empleado borró de su tabla
+    workMode: "CONTEO", // "CONTEO" (Auditoría/Conteo) | "RESURTIDO" (Recibir Pedido nuevo)
+    otherScannedMap: {}, // { codigoLower: { usuarios: [...], hora: "HH:MM:SS" } }
+    otherPollTimer: null,
     scanMode: "ask",   // "ask" (Cantidad + Aceptar — por defecto) | "rapid" (+1 Directo)
     soundOn: true,
     camActive: false,
@@ -98,10 +101,104 @@ window.SivenConteoMovil = (function () {
     }
   }
 
-  function draftStorageKey() {
+  function draftStorageKey(modeOverride = null) {
     const emp = window.sivenClient.empSession;
-    if (!emp) return DRAFT_KEY_PREFIX + "tmp";
-    return `${DRAFT_KEY_PREFIX}${emp.sucursal_id}_${String(emp.usuario || "").toLowerCase()}`;
+    const m = String(modeOverride || st.workMode || "CONTEO").toUpperCase();
+    const suf = m === "RESURTIDO" ? "_resurtido" : "";
+    if (!emp) return DRAFT_KEY_PREFIX + "tmp" + suf;
+    return `${DRAFT_KEY_PREFIX}${emp.sucursal_id}_${String(emp.usuario || "").toLowerCase()}${suf}`;
+  }
+
+  async function refreshOtherScannedMap() {
+    try {
+      if (!window.sivenClient || !window.sivenClient.empSession) return;
+      const map = await window.sivenClient.fetchOtherScannedCodes(st.workMode);
+      if (map && typeof map === "object") {
+        st.otherScannedMap = map;
+      }
+    } catch (_e) {}
+  }
+
+  function formatOtherScannedWarn(info) {
+    if (!info || !Array.isArray(info.usuarios) || !info.usuarios.length) return "";
+    const quienes = info.usuarios.join(", ");
+    const hora = info.hora ? ` (${info.hora.slice(0, 5)})` : "";
+    if (st.workMode === "RESURTIDO") {
+      return `⚠ AVISO: Este producto ya fue escaneado en Resurtido por ${quienes}${hora}. Confirma si llegaron más cajas/piezas o pulsa Cancelar.`;
+    }
+    return `⚠ AVISO: Este producto ya fue escaneado / contado por ${quienes}${hora}. Verifica antes de volver a agregarlo o pulsa Cancelar.`;
+  }
+
+  function showOtherScannedBanner(info) {
+    const box = $("emp-last-other-warn");
+    if (!box) return;
+    const msg = formatOtherScannedWarn(info);
+    if (msg) {
+      box.textContent = msg;
+      box.classList.remove("hidden");
+    } else {
+      box.textContent = "";
+      box.classList.add("hidden");
+    }
+  }
+
+  async function setWorkMode(newMode) {
+    const target = String(newMode || "CONTEO").toUpperCase() === "RESURTIDO" ? "RESURTIDO" : "CONTEO";
+    if (st.workMode === target && st.initialized) {
+      applyWorkModeVisuals();
+      return;
+    }
+    if (st.pendingItem) {
+      notify("⚠ Termina o cancela el producto escaneado pendiente antes de cambiar de modo.");
+      return;
+    }
+    try {
+      await flushDeltaToCloudSilent();
+    } catch (_e) {}
+    saveDraft();
+
+    st.workMode = target;
+    st.otherScannedMap = {};
+    applyWorkModeVisuals();
+    loadDraft();
+    renderCountUI();
+    refreshOtherScannedMap();
+    notify(
+      target === "RESURTIDO"
+        ? "🚚 Modo RECIBIR PEDIDO (Resurtido): las cantidades que captures se SUMARÁN al stock actual."
+        : "📋 Modo CONTEO / AUDITORÍA activado."
+    );
+  }
+
+  function applyWorkModeVisuals() {
+    const esRes = st.workMode === "RESURTIDO";
+    const bC = $("btn-emp-work-conteo");
+    const bR = $("btn-emp-work-resurtido");
+    if (bC) bC.classList.toggle("active", !esRes);
+    if (bR) bR.classList.toggle("active", esRes);
+
+    const hdrT = $("emp-hdr-title");
+    if (hdrT) hdrT.textContent = esRes ? "RECIBIR PEDIDO (RESURTIDO)" : "CONTEO DE MERCANCÍA";
+
+    const banner = $("emp-blind-banner");
+    const bTxt = $("emp-blind-text");
+    if (banner) banner.classList.toggle("is-resurtido", esRes);
+    if (bTxt) {
+      bTxt.innerHTML = esRes
+        ? "🚚 <b>Modo Recibir Pedido (Resurtido):</b> escanea lo nuevo que llegó del distribuidor para <b>SUMARLO</b> al inventario."
+        : "🔒 <b>Modo Conteo Ciego:</b> escanea y cuenta lo físico en anaquel.";
+    }
+
+    const k1 = $("emp-kpi-skus-lbl");
+    const k2 = $("emp-kpi-piezas-lbl");
+    const tblT = $("emp-table-title");
+    if (k1) k1.textContent = esRes ? "📦 Productos Recibidos" : "📦 Productos Contados";
+    if (k2) k2.textContent = esRes ? "➕ Piezas Nuevas (Llegaron)" : "🔢 Total de Piezas";
+    if (tblT) {
+      tblT.textContent = esRes
+        ? "🚚 Tu Lista de Pedido Recibido (se sumará al stock)"
+        : "📋 Tu Tabla de Conteo (editable si te equivocas)";
+    }
   }
 
   function saveDraft() {
@@ -368,9 +465,35 @@ window.SivenConteoMovil = (function () {
     const esNuevo = Boolean(prodObj.no_en_catalogo);
 
     card.classList.toggle("is-unregistered", esNuevo);
+    const esRes = st.workMode === "RESURTIDO";
     $("emp-last-label").textContent = esNuevo
       ? "⚠ PRODUCTO NO REGISTRADO — DESCRIPCIÓN, CANTIDAD Y ACEPTA"
-      : "📦 PRODUCTO ESCANEADO — INGRESA CANTIDAD Y ACEPTA";
+      : esRes
+        ? "🚚 RESURTIDO — INGRESA CANTIDAD NUEVA QUE LLEGÓ Y ACEPTA"
+        : "📦 PRODUCTO ESCANEADO — INGRESA CANTIDAD Y ACEPTA";
+
+    const codLow = cod.toLowerCase();
+    const cachedOther = st.otherScannedMap[codLow] || null;
+    if (cachedOther && cachedOther.usuarios && cachedOther.usuarios.length) {
+      showOtherScannedBanner(cachedOther);
+      notify(formatOtherScannedWarn(cachedOther));
+    } else {
+      showOtherScannedBanner(null);
+    }
+    if (window.sivenClient && typeof window.sivenClient.checkCodeScannedByOther === "function") {
+      window.sivenClient.checkCodeScannedByOther(cod, st.workMode).then((chk) => {
+        if (!chk || !chk.ya_escaneado) return;
+        st.otherScannedMap[codLow] = { usuarios: chk.usuarios, hora: chk.hora };
+        const curCod = st.pendingItem ? String(st.pendingItem.codigo_barras || st.pendingItem.codigo || "").trim().toLowerCase() : "";
+        if (curCod === codLow) {
+          showOtherScannedBanner(chk);
+          if (!cachedOther) {
+            playBeep(false);
+            notify(formatOtherScannedWarn(chk));
+          }
+        }
+      }).catch(() => {});
+    }
     $("emp-last-name").textContent = (prevEntry && prevEntry.nombre) || prodObj.nombre || cod;
 
     const metaParts = [`Código: ${cod}`, `Estante: ${prodObj.localizacion || "—"}`];
@@ -392,6 +515,7 @@ window.SivenConteoMovil = (function () {
       } else {
         unregInp.value = "";
         setPendingPhotoPreview("");
+    showOtherScannedBanner(null);
       }
     }
 
@@ -512,14 +636,25 @@ window.SivenConteoMovil = (function () {
       return;
     }
 
-    if (st.scanMode === "ask" || hit.es_granel) {
-      playBeep(true);
+    const otherHit = st.otherScannedMap[String(hit.codigo_barras || clean).trim().toLowerCase()];
+    if (st.scanMode === "ask" || hit.es_granel || (otherHit && otherHit.usuarios && otherHit.usuarios.length)) {
+      playBeep(!(otherHit && otherHit.usuarios && otherHit.usuarios.length));
       showPendingCard(hit);
     } else {
       addCountToProduct(hit, 1, true);
       const pill = $("emp-scanner-pill");
       if (pill) pill.textContent = `✅ +1 ${hit.nombre.slice(0, 24)} (Total: ${st.counts[hit.codigo_barras].cantidad})`;
       ensureVideoPlaying();
+      if (window.sivenClient && typeof window.sivenClient.checkCodeScannedByOther === "function") {
+        const cCheck = String(hit.codigo_barras || clean).trim();
+        window.sivenClient.checkCodeScannedByOther(cCheck, st.workMode).then((chk) => {
+          if (chk && chk.ya_escaneado) {
+            st.otherScannedMap[cCheck.toLowerCase()] = { usuarios: chk.usuarios, hora: chk.hora };
+            playBeep(false);
+            notify(formatOtherScannedWarn(chk));
+          }
+        }).catch(() => {});
+      }
     }
   }
 
@@ -854,7 +989,7 @@ window.SivenConteoMovil = (function () {
     }
 
     try {
-      await window.sivenClient.saveActiveCountIncremental(zona, notas, itemsDelta, deletedCodes);
+      await window.sivenClient.saveActiveCountIncremental(zona, notas, itemsDelta, deletedCodes, st.workMode);
       for (const it of itemsDelta) {
         const cur = st.counts[it.codigo];
         if (cur) {
@@ -899,11 +1034,17 @@ window.SivenConteoMovil = (function () {
       return;
     }
 
+    const esRes = st.workMode === "RESURTIDO";
     const okFin = window.confirm(
-      `¿Finalizar este conteo de mercancía?\n\n` +
-      `• Productos contados: ${entries.length}\n` +
-      `• Todos tus escaneos ya fueron enviados a la tabla del Administrador.\n\n` +
-      `Al confirmar, se enviará el cierre con tus observaciones y tu lista local quedará limpia para iniciar un conteo nuevo.`
+      esRes
+        ? `¿Finalizar esta RECEPCIÓN DE PEDIDO (Resurtido)?\n\n` +
+          `• Productos recibidos: ${entries.length}\n` +
+          `• Todos tus escaneos ya fueron enviados al Administrador para SUMARLOS al inventario.\n\n` +
+          `Al confirmar, tu lista local quedará limpia para el siguiente pedido.`
+        : `¿Finalizar este conteo de mercancía?\n\n` +
+          `• Productos contados: ${entries.length}\n` +
+          `• Todos tus escaneos ya fueron enviados a la tabla del Administrador.\n\n` +
+          `Al confirmar, se enviará el cierre con tus observaciones y tu lista local quedará limpia para iniciar un conteo nuevo.`
     );
     if (!okFin) return;
 
@@ -919,11 +1060,11 @@ window.SivenConteoMovil = (function () {
       const deletedCodes = st.deletedCodes.slice();
       // Si todo ya estaba sincronizado pero hay observaciones/cierre, actualizar al menos el último renglón con [FINALIZADO]
       const payloadItems = itemsToSend.length ? itemsToSend : (entries.length ? [entries[0]] : []);
-      await window.sivenClient.saveActiveCountIncremental(zona, notas, payloadItems, deletedCodes);
+      await window.sivenClient.saveActiveCountIncremental(zona, notas, payloadItems, deletedCodes, st.workMode);
 
       await stopCameraScanner();
       clearDraft(false);
-      notify("✅ Conteo finalizado. El Administrador ya tiene tu lista completa para revisión.");
+      notify(esRes ? "✅ Recepción de pedido enviada. El Administrador ya puede sumarla al inventario." : "✅ Conteo finalizado. El Administrador ya tiene tu lista completa para revisión.");
     } catch (err) {
       const m = String((err && err.message) || "");
       if (/inv[aá]lid|incorrect|desactivad/i.test(m) && typeof window.sivenForceEmpRelogin === "function") {
@@ -940,6 +1081,9 @@ window.SivenConteoMovil = (function () {
   function bindOnce() {
     if (st.initialized) return;
     st.initialized = true;
+
+    $("btn-emp-work-conteo").addEventListener("click", () => setWorkMode("CONTEO"));
+    $("btn-emp-work-resurtido").addEventListener("click", () => setWorkMode("RESURTIDO"));
 
     $("btn-scan-mode-ask").addEventListener("click", () => {
       st.scanMode = "ask";
@@ -1038,13 +1182,19 @@ window.SivenConteoMovil = (function () {
     bindOnce();
     const emp = window.sivenClient.empSession;
     $("emp-hdr-sub").textContent = `${emp.sucursal_nombre} · ${emp.nombre_completo || emp.usuario}`;
+    applyWorkModeVisuals();
     hidePendingCard();
     await loadBlindCatalog();
     loadDraft();
     renderCountUI();
+    await refreshOtherScannedMap();
+    clearInterval(st.otherPollTimer);
+    st.otherPollTimer = setInterval(refreshOtherScannedMap, 20000);
   }
 
   function close() {
+    clearInterval(st.otherPollTimer);
+    st.otherPollTimer = null;
     hidePendingCard();
     stopCameraScanner();
   }

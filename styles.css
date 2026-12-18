@@ -1520,3 +1520,88 @@ input[type="number"] {
   font-size: 12.5px;
   font-weight: 800;
 }
+
+/* ==================== FORMULARIO COMPLETO DE PRODUCTO EN PWA (v1.21) ==================== */
+.ep-section-box {
+  background: #f8fbfd;
+  border: 1px solid #cbd5e1;
+  border-radius: 11px;
+  padding: 10px 12px 6px;
+  margin-bottom: 10px;
+}
+
+.ep-section-title {
+  font-size: 12px;
+  font-weight: 800;
+  color: #0b5d7a;
+  margin: 0 0 8px;
+  letter-spacing: 0.2px;
+}
+
+.grid-3-compact {
+  display: grid;
+  grid-template-columns: 1.2fr 1fr 1fr;
+  gap: 8px;
+}
+
+@media (max-width: 480px) {
+  .grid-3-compact {
+    grid-template-columns: 1fr 1fr;
+  }
+}
+
+.ep-inline-iva {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.ep-iva-input {
+  width: 74px !important;
+  padding: 5px 8px !important;
+  text-align: center;
+  font-weight: 700;
+}
+
+.ep-iva-input:disabled {
+  background: #e2e8f0 !important;
+  color: #64748b !important;
+}
+
+.ep-custom-input {
+  margin-top: 6px;
+}
+
+.ep-inline-check-field {
+  display: flex;
+  align-items: center;
+  min-height: 40px;
+  padding-top: 18px;
+}
+
+.ep-inline-check-field label {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  font-size: 13px;
+  font-weight: 700;
+  color: #071525;
+  cursor: pointer;
+  margin: 0;
+}
+
+.ep-inline-check-field input[type="checkbox"] {
+  width: 17px;
+  height: 17px;
+  accent-color: #00a8cc;
+}
+
+.ep-sync-note {
+  font-size: 11.5px;
+  color: #154360;
+  background: #eaf2f8;
+  border: 1px solid #bae6fd;
+  border-radius: 8px;
+  padding: 7px 10px;
+  margin: 4px 0 10px;
+}

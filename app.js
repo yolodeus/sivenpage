@@ -82,7 +82,559 @@ const state = {
 };
 
 const INV_PAGE_SIZE = 20;
-const INV_COLS_SELECT = "id,sucursal_id,codigo_barras,clave_alterna,nombre,es_servicio,es_granel,requiere_receta,aplica_iva,tasa_iva,categoria,departamento,precio_compra,precio_venta,existencia,stock_minimo,stock_maximo,localizacion,eliminado,datos_extendidos";
+const INV_COLS_SELECT = "id,sucursal_id,codigo_barras,clave_alterna,nombre,es_servicio,es_granel,requiere_receta,aplica_iva,tasa_iva,categoria,departamento,unidad_compra,unidad_venta,factor,clave_sat,precio_compra,precio_compra_neto,precio_venta,precio_venta_2,precio_venta_3,precio_venta_4,utilidad_1,mayoreo_2,mayoreo_3,mayoreo_4,existencia,stock_minimo,stock_maximo,localizacion,eliminado,datos_extendidos";
+
+const PERFILES_GIRO_PWA = {
+  "Página Base": {
+    "categorias": [
+      "SIN DEFINIR",
+      "FERRETERÍA",
+      "HERRAMIENTAS",
+      "PLOMERÍA",
+      "ELECTRICIDAD",
+      "PINTURAS",
+      "CONSTRUCCIÓN",
+      "TORNILLERÍA",
+      "ADHESIVOS",
+      "JARDINERÍA",
+      "CERRAJERÍA",
+      "SERVICIOS"
+    ],
+    "departamentos": [
+      "SIN DEFINIR",
+      "GENERAL",
+      "MOSTRADOR",
+      "ALMACÉN",
+      "CONSTRUCCIÓN",
+      "HERRAMIENTAS",
+      "PLOMERÍA",
+      "ELÉCTRICO"
+    ],
+    "unidades": [
+      "PZA",
+      "KG",
+      "MTR",
+      "LT",
+      "CAJA",
+      "PAQ",
+      "BULTO",
+      "JGO",
+      "ROLLO",
+      "SERV"
+    ]
+  },
+  "Abarrotes": {
+    "categorias": [
+      "SIN DEFINIR",
+      "ABARROTES",
+      "BEBIDAS",
+      "BOTANAS",
+      "LÁCTEOS",
+      "FRUTAS Y VERDURAS",
+      "CARNICERÍA / SALCHICHONERÍA",
+      "PANADERÍA",
+      "LIMPIEZA",
+      "HIGIENE PERSONAL",
+      "MASCOTAS",
+      "CONGELADOS",
+      "SERVICIOS"
+    ],
+    "departamentos": [
+      "SIN DEFINIR",
+      "ABARROTES",
+      "PERECEDEROS",
+      "REFRIGERADOS",
+      "BEBIDAS",
+      "LIMPIEZA",
+      "CAJA / MOSTRADOR",
+      "ALMACÉN"
+    ],
+    "unidades": [
+      "PZA",
+      "KG",
+      "GR",
+      "LT",
+      "ML",
+      "CAJA",
+      "PAQ",
+      "CHAROLA",
+      "BOTELLA",
+      "SERV"
+    ]
+  },
+  "Farmacia": {
+    "categorias": [
+      "SIN DEFINIR",
+      "MEDICAMENTOS",
+      "ANTIBIÓTICOS",
+      "CONTROLADOS",
+      "ANALGÉSICOS",
+      "VITAMINAS Y SUPLEMENTOS",
+      "MATERIAL DE CURACIÓN",
+      "DERMATOLOGÍA",
+      "HIGIENE PERSONAL",
+      "BEBÉS",
+      "ORTOPEDIA",
+      "SERVICIOS"
+    ],
+    "departamentos": [
+      "SIN DEFINIR",
+      "PATENTE",
+      "GENÉRICOS",
+      "OTC / LIBRE VENTA",
+      "CONTROLADOS",
+      "CURACIÓN",
+      "PERFUMERÍA",
+      "CONSULTORIO"
+    ],
+    "unidades": [
+      "CAJA",
+      "PZA",
+      "FCO",
+      "TUBO",
+      "SOBRE",
+      "BLISTER",
+      "PAQ",
+      "ML",
+      "SERV"
+    ]
+  },
+  "Refaccionaria / Taller": {
+    "categorias": [
+      "SIN DEFINIR",
+      "FRENOS Y BALATAS",
+      "SUSPENSIÓN Y DIRECCIÓN",
+      "MOTOR Y AFINACIÓN",
+      "ACEITES Y LUBRICANTES",
+      "FILTROS",
+      "ELÉCTRICO Y BATERÍAS",
+      "BANDAS Y MANGUERAS",
+      "ILUMINACIÓN",
+      "LLANTAS",
+      "MANO DE OBRA / TALLER",
+      "SERVICIOS"
+    ],
+    "departamentos": [
+      "SIN DEFINIR",
+      "AUTOPARTES",
+      "LUBRICANTES",
+      "ELÉCTRICO",
+      "BATERÍAS",
+      "TALLER MECÁNICO",
+      "MOSTRADOR",
+      "ALMACÉN"
+    ],
+    "unidades": [
+      "PZA",
+      "JGO",
+      "KIT",
+      "LT",
+      "GAL",
+      "GARRAFA",
+      "CAJA",
+      "PAR",
+      "SERV"
+    ]
+  },
+  "Tienda de Ropa": {
+    "categorias": [
+      "SIN DEFINIR",
+      "PLAYERAS Y BLUSAS",
+      "PANTALONES Y JEANS",
+      "VESTIDOS",
+      "CHAMARRAS Y SUDADERAS",
+      "CALZADO",
+      "ROPA INTERIOR",
+      "DEPORTIVO",
+      "ACCESORIOS Y BOLSAS",
+      "INFANTIL",
+      "TEMPORADA"
+    ],
+    "departamentos": [
+      "SIN DEFINIR",
+      "DAMA",
+      "CABALLERO",
+      "INFANTIL",
+      "UNISEX",
+      "CALZADO",
+      "ACCESORIOS",
+      "LIQUIDACIÓN"
+    ],
+    "unidades": [
+      "PZA",
+      "PAR",
+      "JGO",
+      "PAQ",
+      "DOC",
+      "SERV"
+    ]
+  },
+  "Electrónica / Celulares": {
+    "categorias": [
+      "SIN DEFINIR",
+      "CELULARES",
+      "ACCESORIOS CELULAR",
+      "FUNDAS Y MICAS",
+      "CÓMPUTO",
+      "CABLES Y CARGADORES",
+      "AUDIO",
+      "REFACCIONES",
+      "REPARACIONES / TALLER",
+      "SERVICIOS"
+    ],
+    "departamentos": [
+      "SIN DEFINIR",
+      "TELEFONÍA",
+      "ELECTRÓNICA",
+      "ACCESORIOS",
+      "CÓMPUTO",
+      "MOSTRADOR",
+      "TALLER TÉCNICO"
+    ],
+    "unidades": [
+      "PZA",
+      "PAQ",
+      "CAJA",
+      "JGO",
+      "MTR",
+      "SERV"
+    ]
+  },
+  "Papelería": {
+    "categorias": [
+      "SIN DEFINIR",
+      "CUADERNOS Y LIBRETAS",
+      "ESCRITURA Y COLORES",
+      "PAPELES Y CARTULINAS",
+      "ÚTILES ESCOLARES",
+      "OFICINA Y ARCHIVO",
+      "MANUALIDADES Y ARTE",
+      "MOCHILAS Y LONCHERAS",
+      "COPIAS E IMPRESIÓN",
+      "ENGARGOLADO Y ENMICADO",
+      "MONOGRAFÍAS Y MAPAS",
+      "REGALOS Y ENVOLTURAS",
+      "SERVICIOS"
+    ],
+    "departamentos": [
+      "SIN DEFINIR",
+      "ESCOLAR",
+      "OFICINA",
+      "COPIADO E IMPRESIÓN",
+      "PAPELES SUELTOS",
+      "MANUALIDADES",
+      "REGALOS",
+      "MOSTRADOR"
+    ],
+    "unidades": [
+      "PZA",
+      "PAQ",
+      "CAJA",
+      "HOJA",
+      "PLIEGO",
+      "BLOCK",
+      "JGO",
+      "ROLLO",
+      "SERV"
+    ]
+  },
+  "Restaurante": {
+    "categorias": [
+      "SIN DEFINIR",
+      "ENTRADAS",
+      "PLATILLOS FUERTES",
+      "ANTOJITOS",
+      "TACOS Y TORTAS",
+      "DESAYUNOS",
+      "ENSALADAS Y SOPAS",
+      "BEBIDAS FRÍAS",
+      "CAFETERÍA",
+      "BARRA / CÓCTELES",
+      "POSTRES",
+      "COMBOS",
+      "EXTRAS / GUARNICIONES",
+      "INSUMOS COCINA"
+    ],
+    "departamentos": [
+      "SIN DEFINIR",
+      "COCINA",
+      "BARRA / BEBIDAS",
+      "PLANCHA / PARRILLA",
+      "POSTRES",
+      "PARA LLEVAR",
+      "DOMICILIO",
+      "INSUMOS"
+    ],
+    "unidades": [
+      "ORD",
+      "PZA",
+      "VASO",
+      "LT",
+      "KG",
+      "GR",
+      "PORC",
+      "COMBO",
+      "SERV"
+    ]
+  },
+  "Gimnasio": {
+    "categorias": [
+      "SIN DEFINIR",
+      "MEMBRESÍAS",
+      "VISITAS Y PASES",
+      "CLASES GRUPALES",
+      "SUPLEMENTOS",
+      "PROTEÍNAS",
+      "PRE-ENTRENO",
+      "BEBIDAS ENERGÉTICAS",
+      "AGUA E HIDRATACIÓN",
+      "SNACKS SALUDABLES",
+      "ROPA DEPORTIVA",
+      "ACCESORIOS GYM",
+      "LOCKERS",
+      "SERVICIOS"
+    ],
+    "departamentos": [
+      "SIN DEFINIR",
+      "RECEPCIÓN",
+      "BARRA FITNESS",
+      "SUPLEMENTACIÓN",
+      "TIENDA DEPORTIVA",
+      "CLASES",
+      "ENTRENAMIENTO"
+    ],
+    "unidades": [
+      "SERV",
+      "PZA",
+      "SCOOP",
+      "BOTELLA",
+      "BOTE",
+      "SOBRE",
+      "PAQ",
+      "MES",
+      "VISITA"
+    ]
+  },
+  "Óptica": {
+    "categorias": [
+      "SIN DEFINIR",
+      "ARMAZONES OFTÁLMICOS",
+      "LENTES SOLARES",
+      "MICAS MONOFOCALES",
+      "MICAS BIFOCALES / PROGRESIVOS",
+      "LENTES DE CONTACTO",
+      "SOLUCIONES Y GOTAS",
+      "ESTUCHES Y MICROFIBRAS",
+      "REPARACIONES",
+      "EXAMEN VISUAL"
+    ],
+    "departamentos": [
+      "SIN DEFINIR",
+      "ARMAZONES",
+      "LABORATORIO",
+      "CONTACTOLOGÍA",
+      "SOLARES",
+      "ACCESORIOS",
+      "CONSULTORIO"
+    ],
+    "unidades": [
+      "PZA",
+      "PAR",
+      "CAJA",
+      "FCO",
+      "JGO",
+      "SERV"
+    ]
+  },
+  "Veterinaria / Pet Shop": {
+    "categorias": [
+      "SIN DEFINIR",
+      "ALIMENTO PERRO",
+      "ALIMENTO GATO",
+      "MEDICAMENTOS VET",
+      "VACUNAS Y DESPARASITANTES",
+      "ESTÉTICA Y BAÑO",
+      "ACCESORIOS Y CORREAS",
+      "JUGUETES MASCOTAS",
+      "HIGIENE Y ARENA",
+      "CONSULTAS / PENSIÓN"
+    ],
+    "departamentos": [
+      "SIN DEFINIR",
+      "PET SHOP",
+      "ALIMENTOS",
+      "FARMACIA VET",
+      "CONSULTORIO",
+      "ESTÉTICA CANINA"
+    ],
+    "unidades": [
+      "PZA",
+      "KG",
+      "BULTO",
+      "DOSIS",
+      "CAJA",
+      "FCO",
+      "PAQ",
+      "SERV"
+    ]
+  },
+  "Carnicería / Cremería / Frutería": {
+    "categorias": [
+      "SIN DEFINIR",
+      "CORTES DE RES",
+      "CARNE DE CERDO",
+      "POLLO Y AVES",
+      "EMBUTIDOS Y SALCHICHONERÍA",
+      "QUESOS Y CREMA",
+      "LÁCTEOS",
+      "FRUTAS",
+      "VERDURAS",
+      "CHILES SECOS Y SEMILLAS",
+      "COMPLEMENTOS"
+    ],
+    "departamentos": [
+      "SIN DEFINIR",
+      "CARNICERÍA",
+      "CREMERÍA",
+      "SALCHICHONERÍA",
+      "FRUTERÍA",
+      "VERDULERÍA",
+      "CONGELADOS"
+    ],
+    "unidades": [
+      "KG",
+      "GR",
+      "PZA",
+      "CHAROLA",
+      "PAQ",
+      "LT",
+      "MANOJO",
+      "CAJA"
+    ]
+  },
+  "Mueblería / Línea Blanca": {
+    "categorias": [
+      "SIN DEFINIR",
+      "SALAS",
+      "COMEDORES",
+      "RECÁMARAS",
+      "COLCHONES",
+      "COCINAS",
+      "REFRIGERADORES",
+      "LAVADORAS Y ESTUFAS",
+      "ELECTRODOMÉSTICOS",
+      "BLANCOS Y DECORACIÓN",
+      "FLETES Y ENTREGAS"
+    ],
+    "departamentos": [
+      "SIN DEFINIR",
+      "MUEBLES",
+      "LÍNEA BLANCA",
+      "COLCHONERÍA",
+      "ELECTRODOMÉSTICOS",
+      "BODEGA",
+      "ENTREGAS"
+    ],
+    "unidades": [
+      "PZA",
+      "JGO",
+      "SET",
+      "CAJA",
+      "SERV"
+    ]
+  },
+  "Licorería / Vinatería": {
+    "categorias": [
+      "SIN DEFINIR",
+      "CERVEZAS",
+      "TEQUILA Y MEZCAL",
+      "WHISKY Y BRANDY",
+      "RON Y VODKA",
+      "VINOS DE MESA",
+      "MEZCLADORES Y REFRESCOS",
+      "HIELO",
+      "BOTANAS Y DESECHABLES",
+      "COMBOS DE FIESTA"
+    ],
+    "departamentos": [
+      "SIN DEFINIR",
+      "CERVECERÍA",
+      "VINOS Y LICORES",
+      "CUARTO FRÍO",
+      "BOTANAS",
+      "MAYOREO"
+    ],
+    "unidades": [
+      "BOTELLA",
+      "LATA",
+      "SIX",
+      "DOCE",
+      "CARTÓN",
+      "CHAROLA",
+      "CAJA",
+      "BOLSA",
+      "PZA"
+    ]
+  },
+  "Estética / Barbería / Spa": {
+    "categorias": [
+      "SIN DEFINIR",
+      "CORTES Y BARBERÍA",
+      "TINTES Y COLORIMETRÍA",
+      "PEINADOS Y TRATAMIENTOS",
+      "UÑAS Y MANICURE",
+      "SPA Y MASAJES",
+      "COSMÉTICOS",
+      "SHAMPOO Y CUIDADO CAPILAR",
+      "PAQUETES"
+    ],
+    "departamentos": [
+      "SIN DEFINIR",
+      "SERVICIOS",
+      "BARBERÍA",
+      "ESTÉTICA",
+      "SPA",
+      "PRODUCTOS VENTA"
+    ],
+    "unidades": [
+      "SERV",
+      "PZA",
+      "FCO",
+      "TUBO",
+      "SESIÓN",
+      "PAQ"
+    ]
+  },
+  "Lavandería / Tintorería": {
+    "categorias": [
+      "SIN DEFINIR",
+      "LAVADO POR KILO",
+      "PLANCHADO",
+      "TINTORERÍA",
+      "EDREDONES Y COBERTORES",
+      "TENIS Y CALZADO",
+      "DETERGENTES Y BOLSAS",
+      "SERVICIOS EXPRESS"
+    ],
+    "departamentos": [
+      "SIN DEFINIR",
+      "LAVANDERÍA",
+      "TINTORERÍA",
+      "PLANCHADURÍA",
+      "INSUMOS",
+      "MOSTRADOR"
+    ],
+    "unidades": [
+      "KG",
+      "PZA",
+      "DOC",
+      "JGO",
+      "PAR",
+      "SERV"
+    ]
+  }
+};
+
 
 // ==================== UTILIDADES ====================
 const $ = (id) => document.getElementById(id);
@@ -2494,6 +3046,124 @@ function populateProductSucursalSelect(selectedSid = 0) {
   if (target > 0) sel.value = String(target);
 }
 
+function getPerfilGiroPwa(tipoPagina) {
+  const key = String(tipoPagina || "Página Base").trim();
+  if (PERFILES_GIRO_PWA[key]) return PERFILES_GIRO_PWA[key];
+  const low = key.toLowerCase();
+  for (const [k, v] of Object.entries(PERFILES_GIRO_PWA)) {
+    if (k.toLowerCase() === low) return v;
+  }
+  return PERFILES_GIRO_PWA["Página Base"];
+}
+
+function getBranchTipoPaginaById(sucId) {
+  const s = (state.sucursales || []).find((x) => Number(x.id) === Number(sucId));
+  return s ? String(s.tipo_pagina || "Página Base") : "Página Base";
+}
+
+function fillSelectWithOptions(selEl, customInpEl, optionsList, currentValue, defaultVal = "SIN DEFINIR", allowCustom = true) {
+  if (!selEl) return;
+  const valStr = String(currentValue || "").trim() || defaultVal;
+  const seen = new Set();
+  const cleanOpts = [];
+  const pushOpt = (v) => {
+    const s = String(v || "").trim();
+    if (!s) return;
+    const low = s.toLowerCase();
+    if (!seen.has(low)) {
+      seen.add(low);
+      cleanOpts.push(s);
+    }
+  };
+  for (const o of optionsList || []) pushOpt(o);
+  pushOpt(valStr);
+
+  selEl.innerHTML = "";
+  for (const o of cleanOpts) {
+    const opt = document.createElement("option");
+    opt.value = o;
+    opt.textContent = o;
+    selEl.appendChild(opt);
+  }
+  if (allowCustom) {
+    const optCustom = document.createElement("option");
+    optCustom.value = "__OTRA__";
+    optCustom.textContent = "➕ Escribir otra...";
+    selEl.appendChild(optCustom);
+  }
+  // Seleccionar el valor actual (respetando coincidencia exacta o sin distinguir mayúsculas)
+  const matchOpt = cleanOpts.find((x) => x.toLowerCase() === valStr.toLowerCase()) || cleanOpts[0] || defaultVal;
+  selEl.value = matchOpt;
+  if (customInpEl) {
+    customInpEl.value = "";
+    customInpEl.classList.add("hidden");
+  }
+}
+
+function populateProductDropdownsForBranch(sucId, curCat = "SIN DEFINIR", curDep = "SIN DEFINIR", curUc = "PZA", curUv = "PZA", keepReceta = false) {
+  const tipoPag = getBranchTipoPaginaById(sucId);
+  const perfil = getPerfilGiroPwa(tipoPag);
+
+  const extraCats = [];
+  const extraDeps = [];
+  const extraUnis = [];
+  for (const it of state.inventario || []) {
+    if (it.categoria) extraCats.push(it.categoria);
+    if (it.departamento) extraDeps.push(it.departamento);
+    if (it.unidad_compra) extraUnis.push(it.unidad_compra);
+    if (it.unidad_venta) extraUnis.push(it.unidad_venta);
+  }
+
+  fillSelectWithOptions($("ep-cat"), $("ep-cat-custom"), [...perfil.categorias, ...extraCats], curCat, "SIN DEFINIR", true);
+  fillSelectWithOptions($("ep-depto"), $("ep-depto-custom"), [...perfil.departamentos, ...extraDeps], curDep, "SIN DEFINIR", true);
+  fillSelectWithOptions($("ep-uc"), null, [...perfil.unidades, ...extraUnis, "PZA", "KG", "LT", "MTR", "CAJA", "PAQ", "SERV"], curUc, "PZA", false);
+  fillSelectWithOptions($("ep-uv"), null, [...perfil.unidades, ...extraUnis, "PZA", "KG", "LT", "MTR", "CAJA", "PAQ", "SERV"], curUv, "PZA", false);
+
+  const recWrap = $("ep-receta-wrap");
+  if (recWrap) {
+    const esFarm = tipoPag.toLowerCase().includes("farmacia") || Boolean(keepReceta);
+    recWrap.classList.toggle("hidden", !esFarm);
+  }
+}
+
+function readProductSelectValue(selId, customId, fallbackVal) {
+  const sel = $(selId);
+  if (!sel) return fallbackVal;
+  if (sel.value === "__OTRA__") {
+    const cus = $(customId) ? $(customId).value.trim() : "";
+    return cus || fallbackVal;
+  }
+  return sel.value.trim() || fallbackVal;
+}
+
+function syncEpIvaState() {
+  const chk = $("ep-iva");
+  const inp = $("ep-tasa-iva");
+  if (!chk || !inp) return;
+  inp.disabled = !chk.checked;
+  if (chk.checked && (!inp.value || Number(inp.value) <= 0)) {
+    inp.value = "16";
+  }
+}
+
+function recalcEpPv1FromUtil() {
+  const pc = Number($("ep-compra").value || 0);
+  const u = Number($("ep-util1").value || 0);
+  if (pc > 0) {
+    $("ep-venta").value = String(Math.round(pc * (1 + u / 100) * 100) / 100);
+  }
+}
+
+function recalcEpUtilFromPv1() {
+  const pc = Number($("ep-compra").value || 0);
+  const pv = Number($("ep-venta").value || 0);
+  if (pc > 0 && pv > 0) {
+    $("ep-util1").value = String(Math.round(((pv - pc) / pc) * 10000) / 100);
+  } else if (pc <= 0) {
+    $("ep-util1").value = "0";
+  }
+}
+
 function openNewProductModal(prefill = null) {
   if (!state.sucursales || !state.sucursales.length) {
     toast("⚠ Primero debes tener al menos una sucursal registrada.");
@@ -2506,35 +3176,62 @@ function openNewProductModal(prefill = null) {
   $("ep-id").value = "";
   $("ep-orig-codigo").value = "";
   $("ep-orig-sucursal").value = "";
-  $("ep-modal-title").textContent = fromConteo ? "➕ Registrar Producto del Conteo" : "➕ Nuevo Producto en Nube";
+  $("ep-modal-title").textContent = fromResurtido
+    ? "➕ Registrar Producto del Pedido"
+    : (fromConteo ? "➕ Registrar Producto del Conteo" : "➕ Nuevo Producto en Nube");
   $("ep-submit-btn").textContent = "💾 Agregar Producto en Supabase";
 
-  populateProductSucursalSelect(pf.sucursal_id || state.selectedSucursalId);
+  const targetSid = pf.sucursal_id || state.selectedSucursalId || state.sucursales[0].id;
+  populateProductSucursalSelect(targetSid);
   $("ep-sucursal").disabled = fromConteo || fromResurtido;
+
+  populateProductDropdownsForBranch(
+    $("ep-sucursal").value,
+    pf.categoria || "SIN DEFINIR",
+    pf.departamento || "SIN DEFINIR",
+    pf.unidad_compra || "PZA",
+    pf.unidad_venta || "PZA",
+    Boolean(pf.requiere_receta)
+  );
 
   $("ep-codigo").value = pf.codigo_barras || "";
   $("ep-alt").value = pf.clave_alterna || "";
   $("ep-nombre").value = pf.nombre || "";
-  $("ep-cat").value = pf.categoria || "SIN DEFINIR";
-  $("ep-depto").value = pf.departamento || "SIN DEFINIR";
-  $("ep-compra").value = pf.precio_compra !== undefined ? Number(pf.precio_compra) : 0;
-  $("ep-venta").value = pf.precio_venta !== undefined ? Number(pf.precio_venta) : 0;
-  $("ep-stock").value = pf.existencia !== undefined ? Number(pf.existencia) : 0;
-  $("ep-min").value = pf.stock_minimo !== undefined ? Number(pf.stock_minimo) : 0;
+  $("ep-factor").value = pf.factor !== undefined ? Number(pf.factor) : 1;
+  $("ep-ubic").value = pf.localizacion || "";
+  $("ep-sat").value = pf.clave_sat || "";
   populateProviderDatalist();
   $("ep-prov").value = pf.proveedor || extractProviderFromExt(pf.datos_extendidos) || "";
   $("ep-datos-ext").value = typeof pf.datos_extendidos === "string" && pf.datos_extendidos ? pf.datos_extendidos : "{}";
-  $("ep-ubic").value = pf.localizacion || "";
+
+  // IVA siempre desactivado por defecto en productos nuevos
   $("ep-iva").checked = Boolean(pf.aplica_iva);
+  $("ep-tasa-iva").value = pf.tasa_iva !== undefined && Number(pf.tasa_iva) > 0 ? Number(pf.tasa_iva) : 16;
+  syncEpIvaState();
+
   $("ep-granel").checked = Boolean(pf.es_granel);
   $("ep-servicio").checked = Boolean(pf.es_servicio);
   $("ep-receta").checked = Boolean(pf.requiere_receta);
+
+  $("ep-compra").value = pf.precio_compra !== undefined ? Number(pf.precio_compra) : 0;
+  $("ep-compra-neto").checked = Boolean(pf.precio_compra_neto);
+  $("ep-venta").value = pf.precio_venta !== undefined ? Number(pf.precio_venta) : 0;
+  $("ep-util1").value = pf.utilidad_1 !== undefined ? Number(pf.utilidad_1) : 0;
+  $("ep-pv2").value = pf.precio_venta_2 !== undefined ? Number(pf.precio_venta_2) : 0;
+  $("ep-m2").value = pf.mayoreo_2 !== undefined ? Number(pf.mayoreo_2) : 0;
+  $("ep-pv3").value = pf.precio_venta_3 !== undefined ? Number(pf.precio_venta_3) : 0;
+  $("ep-m3").value = pf.mayoreo_3 !== undefined ? Number(pf.mayoreo_3) : 0;
+  $("ep-pv4").value = pf.precio_venta_4 !== undefined ? Number(pf.precio_venta_4) : 0;
+  $("ep-m4").value = pf.mayoreo_4 !== undefined ? Number(pf.mayoreo_4) : 0;
+  $("ep-stock").value = pf.existencia !== undefined ? Number(pf.existencia) : 0;
+  $("ep-min").value = pf.stock_minimo !== undefined ? Number(pf.stock_minimo) : 0;
+  $("ep-max").value = pf.stock_maximo !== undefined ? Number(pf.stock_maximo) : 100;
 
   $("modal-edit-prod").classList.remove("hidden");
   setTimeout(() => {
     if (!$("ep-codigo").value.trim()) $("ep-codigo").focus();
     else if (!$("ep-nombre").value.trim()) $("ep-nombre").focus();
-    else $("ep-venta").focus();
+    else $("ep-compra").focus();
   }, 40);
 }
 
@@ -2551,23 +3248,49 @@ function openEditProductModal(id) {
   populateProductSucursalSelect(it.sucursal_id);
   $("ep-sucursal").disabled = true;
 
+  populateProductDropdownsForBranch(
+    it.sucursal_id,
+    it.categoria || "SIN DEFINIR",
+    it.departamento || "SIN DEFINIR",
+    it.unidad_compra || "PZA",
+    it.unidad_venta || "PZA",
+    Boolean(it.requiere_receta)
+  );
+
   $("ep-codigo").value = it.codigo_barras || "";
   $("ep-alt").value = it.clave_alterna || "";
   $("ep-nombre").value = it.nombre || "";
-  $("ep-cat").value = it.categoria || "SIN DEFINIR";
-  $("ep-depto").value = it.departamento || "SIN DEFINIR";
-  $("ep-compra").value = Number(it.precio_compra || 0);
-  $("ep-venta").value = Number(it.precio_venta || 0);
-  $("ep-stock").value = Number(it.existencia || 0);
-  $("ep-min").value = it.stock_minimo != null ? Number(it.stock_minimo) : 0;
+  $("ep-factor").value = it.factor != null && Number(it.factor) > 0 ? Number(it.factor) : 1;
+  $("ep-ubic").value = it.localizacion || "";
+  $("ep-sat").value = it.clave_sat || "";
   populateProviderDatalist();
   $("ep-prov").value = extractProviderFromExt(it.datos_extendidos) || "";
   $("ep-datos-ext").value = typeof it.datos_extendidos === "string" && it.datos_extendidos ? it.datos_extendidos : "{}";
-  $("ep-ubic").value = it.localizacion || "";
+
   $("ep-iva").checked = Boolean(it.aplica_iva);
+  $("ep-tasa-iva").value = it.tasa_iva != null && Number(it.tasa_iva) > 0 ? Number(it.tasa_iva) : 16;
+  syncEpIvaState();
+
   $("ep-granel").checked = Boolean(it.es_granel);
   $("ep-servicio").checked = Boolean(it.es_servicio);
   $("ep-receta").checked = Boolean(it.requiere_receta);
+
+  $("ep-compra").value = Number(it.precio_compra || 0);
+  $("ep-compra-neto").checked = Boolean(it.precio_compra_neto);
+  $("ep-venta").value = Number(it.precio_venta || 0);
+  $("ep-util1").value = Number(it.utilidad_1 || 0);
+  if (Number(it.utilidad_1 || 0) === 0 && Number(it.precio_compra || 0) > 0 && Number(it.precio_venta || 0) > 0) {
+    recalcEpUtilFromPv1();
+  }
+  $("ep-pv2").value = Number(it.precio_venta_2 || 0);
+  $("ep-m2").value = Number(it.mayoreo_2 || 0);
+  $("ep-pv3").value = Number(it.precio_venta_3 || 0);
+  $("ep-m3").value = Number(it.mayoreo_3 || 0);
+  $("ep-pv4").value = Number(it.precio_venta_4 || 0);
+  $("ep-m4").value = Number(it.mayoreo_4 || 0);
+  $("ep-stock").value = Number(it.existencia || 0);
+  $("ep-min").value = it.stock_minimo != null ? Number(it.stock_minimo) : 0;
+  $("ep-max").value = it.stock_maximo != null ? Number(it.stock_maximo) : 100;
 
   $("modal-edit-prod").classList.remove("hidden");
 }
@@ -2585,53 +3308,52 @@ function openDuplicateProductModal(id) {
   populateProductSucursalSelect(it.sucursal_id);
   $("ep-sucursal").disabled = false;
 
-  // Código vacío para que el dueño capture o escanee el código nuevo (o elija otra sucursal)
+  populateProductDropdownsForBranch(
+    it.sucursal_id,
+    it.categoria || "SIN DEFINIR",
+    it.departamento || "SIN DEFINIR",
+    it.unidad_compra || "PZA",
+    it.unidad_venta || "PZA",
+    Boolean(it.requiere_receta)
+  );
+
   $("ep-codigo").value = "";
   $("ep-alt").value = it.clave_alterna || "";
   $("ep-nombre").value = it.nombre || "";
-  $("ep-cat").value = it.categoria || "SIN DEFINIR";
-  $("ep-depto").value = it.departamento || "SIN DEFINIR";
-  $("ep-compra").value = Number(it.precio_compra || 0);
-  $("ep-venta").value = Number(it.precio_venta || 0);
-  $("ep-stock").value = Number(it.existencia || 0);
-  $("ep-min").value = it.stock_minimo != null ? Number(it.stock_minimo) : 0;
+  $("ep-factor").value = it.factor != null && Number(it.factor) > 0 ? Number(it.factor) : 1;
+  $("ep-ubic").value = it.localizacion || "";
+  $("ep-sat").value = it.clave_sat || "";
   populateProviderDatalist();
   $("ep-prov").value = extractProviderFromExt(it.datos_extendidos) || "";
   $("ep-datos-ext").value = typeof it.datos_extendidos === "string" && it.datos_extendidos ? it.datos_extendidos : "{}";
-  $("ep-ubic").value = it.localizacion || "";
+
   $("ep-iva").checked = Boolean(it.aplica_iva);
+  $("ep-tasa-iva").value = it.tasa_iva != null && Number(it.tasa_iva) > 0 ? Number(it.tasa_iva) : 16;
+  syncEpIvaState();
+
   $("ep-granel").checked = Boolean(it.es_granel);
   $("ep-servicio").checked = Boolean(it.es_servicio);
   $("ep-receta").checked = Boolean(it.requiere_receta);
 
+  $("ep-compra").value = Number(it.precio_compra || 0);
+  $("ep-compra-neto").checked = Boolean(it.precio_compra_neto);
+  $("ep-venta").value = Number(it.precio_venta || 0);
+  $("ep-util1").value = Number(it.utilidad_1 || 0);
+  if (Number(it.utilidad_1 || 0) === 0 && Number(it.precio_compra || 0) > 0 && Number(it.precio_venta || 0) > 0) {
+    recalcEpUtilFromPv1();
+  }
+  $("ep-pv2").value = Number(it.precio_venta_2 || 0);
+  $("ep-m2").value = Number(it.mayoreo_2 || 0);
+  $("ep-pv3").value = Number(it.precio_venta_3 || 0);
+  $("ep-m3").value = Number(it.mayoreo_3 || 0);
+  $("ep-pv4").value = Number(it.precio_venta_4 || 0);
+  $("ep-m4").value = Number(it.mayoreo_4 || 0);
+  $("ep-stock").value = Number(it.existencia || 0);
+  $("ep-min").value = it.stock_minimo != null ? Number(it.stock_minimo) : 0;
+  $("ep-max").value = it.stock_maximo != null ? Number(it.stock_maximo) : 100;
+
   $("modal-edit-prod").classList.remove("hidden");
   setTimeout(() => $("ep-codigo").focus(), 40);
-}
-
-async function deleteProductById(id) {
-  const it = findLoadedProductById(id);
-  if (!it) return;
-  const ok = window.confirm(
-    `¿Eliminar el producto "${it.nombre}" (Código: ${it.codigo_barras}) de ${sucursalName(it.sucursal_id)}?
-
-` +
-    `Se dará de baja en Supabase y se eliminará automáticamente de las cajas de esa sucursal en su próxima sincronización.`
-  );
-  if (!ok) return;
-  try {
-    await window.sivenClient.update("inventario_sucursales", `id=eq.${id}`, {
-      eliminado: true,
-      actualizado_por_admin: true,
-      ultima_actualizacion: nowISOFull()
-    });
-    toast(`🗑 Producto "${it.nombre}" eliminado en Supabase (bajará a caja automáticamente).`);
-    state.invBajoCache = null;
-    await Promise.all([fetchInventarioCloud(state.invPage), fetchInventarioKpiSummary()]);
-    renderKpisAndRanking();
-    if (state.activeTab === "conteos") fetchActiveCountOnly(false);
-  } catch (err) {
-    toast(`⚠ Error al eliminar: ${err.message}`);
-  }
 }
 
 async function saveEditProduct(e) {
@@ -2648,19 +3370,36 @@ async function saveEditProduct(e) {
     return;
   }
 
+  const aplicaIva = $("ep-iva").checked;
+  const tasaIva = aplicaIva ? Math.max(0, Math.round(Number($("ep-tasa-iva").value || 16) * 100) / 100) : 0;
+  const factorVal = Number($("ep-factor").value || 1);
+
   const payloadBase = {
     clave_alterna: $("ep-alt").value.trim(),
     nombre,
-    categoria: $("ep-cat").value.trim() || "SIN DEFINIR",
-    departamento: $("ep-depto").value.trim() || "SIN DEFINIR",
-    precio_compra: Number($("ep-compra").value || 0),
-    precio_venta: Number($("ep-venta").value || 0),
-    existencia: Number($("ep-stock").value || 0),
-    stock_minimo: Number($("ep-min").value || 0),
+    categoria: readProductSelectValue("ep-cat", "ep-cat-custom", "SIN DEFINIR"),
+    departamento: readProductSelectValue("ep-depto", "ep-depto-custom", "SIN DEFINIR"),
+    unidad_compra: readProductSelectValue("ep-uc", null, "PZA"),
+    unidad_venta: readProductSelectValue("ep-uv", null, "PZA"),
+    factor: factorVal > 0 ? Math.round(factorVal * 1000) / 1000 : 1,
+    clave_sat: $("ep-sat").value.trim(),
+    precio_compra: Math.round(Number($("ep-compra").value || 0) * 100) / 100,
+    precio_compra_neto: $("ep-compra-neto").checked,
+    precio_venta: Math.round(Number($("ep-venta").value || 0) * 100) / 100,
+    utilidad_1: Math.round(Number($("ep-util1").value || 0) * 100) / 100,
+    precio_venta_2: Math.round(Number($("ep-pv2").value || 0) * 100) / 100,
+    mayoreo_2: Math.round(Number($("ep-m2").value || 0) * 1000) / 1000,
+    precio_venta_3: Math.round(Number($("ep-pv3").value || 0) * 100) / 100,
+    mayoreo_3: Math.round(Number($("ep-m3").value || 0) * 1000) / 1000,
+    precio_venta_4: Math.round(Number($("ep-pv4").value || 0) * 100) / 100,
+    mayoreo_4: Math.round(Number($("ep-m4").value || 0) * 1000) / 1000,
+    existencia: Math.round(Number($("ep-stock").value || 0) * 1000) / 1000,
+    stock_minimo: Math.round(Number($("ep-min").value || 0) * 1000) / 1000,
+    stock_maximo: Math.round(Number($("ep-max").value || 100) * 1000) / 1000,
     localizacion: $("ep-ubic").value.trim(),
     datos_extendidos: mergeProviderIntoDatosExt($("ep-datos-ext").value, $("ep-prov").value, $("ep-compra").value),
-    aplica_iva: $("ep-iva").checked,
-    tasa_iva: $("ep-iva").checked ? 16.0 : 0.0,
+    aplica_iva: aplicaIva,
+    tasa_iva: tasaIva,
     es_granel: $("ep-granel").checked,
     es_servicio: $("ep-servicio").checked,
     requiere_receta: $("ep-receta").checked,
@@ -2678,7 +3417,6 @@ async function saveEditProduct(e) {
     const esAltaONuevoCodigo = mode !== "edit" || codigo !== origCodigo;
 
     if (esAltaONuevoCodigo) {
-      // Consultar si ese código ya existe (activo o eliminado) en la sucursal destino
       const existentes = await window.sivenClient.select(
         "inventario_sucursales",
         `select=id,codigo_barras,nombre,precio_venta,existencia,eliminado&sucursal_id=eq.${sid}&codigo_barras=eq.${encodeURIComponent(codigo)}&limit=1`
@@ -2690,16 +3428,10 @@ async function saveEditProduct(e) {
           toast(`⚠ Ya existe un producto activo con el código "${codigo}" en ${sucursalName(sid)} ("${match.nombre}").`);
           return;
         }
-        // El código existió antes y fue eliminado: PREGUNTAR al Admin antes de reactivarlo
         const confirmarReactivar = window.confirm(
-          `⚠ El código "${codigo}" ya existió anteriormente en ${sucursalName(sid)} y fue eliminado:
-
-` +
-          `• Producto anterior: ${match.nombre || "(sin nombre)"}
-` +
-          `• Precio venta anterior: ${money(match.precio_venta)}
-
-` +
+          `⚠ El código "${codigo}" ya existió anteriormente en ${sucursalName(sid)} y fue eliminado:\n\n` +
+          `• Producto anterior: ${match.nombre || "(sin nombre)"}\n` +
+          `• Precio venta anterior: ${money(match.precio_venta)}\n\n` +
           `¿Deseas REACTIVAR este código con los nuevos datos que capturaste?`
         );
         if (!confirmarReactivar) {
@@ -2707,7 +3439,6 @@ async function saveEditProduct(e) {
           return;
         }
 
-        // Si veníamos renombrando un producto existente, marcar el código anterior como eliminado
         if (mode === "edit" && id > 0) {
           await window.sivenClient.update("inventario_sucursales", `id=eq.${id}`, {
             eliminado: true,
@@ -2719,7 +3450,6 @@ async function saveEditProduct(e) {
         $("modal-edit-prod").classList.add("hidden");
         toast(`✅ Código "${codigo}" reactivado y actualizado en Supabase (bajará a caja automáticamente).`);
       } else if (mode === "edit" && id > 0) {
-        // Cambio de código a uno completamente nuevo: dar de baja código viejo e insertar el nuevo para sync limpia en cajas
         await window.sivenClient.update("inventario_sucursales", `id=eq.${id}`, {
           eliminado: true,
           actualizado_por_admin: true,
@@ -3386,6 +4116,34 @@ function bindEvents() {
   $("btn-new-prod").addEventListener("click", () => openNewProductModal(null));
   $("btn-ep-scan").addEventListener("click", () => openBarcodeScanner("ep_codigo"));
   $("form-edit-prod").addEventListener("submit", saveEditProduct);
+  $("ep-sucursal").addEventListener("change", () => {
+    populateProductDropdownsForBranch(
+      $("ep-sucursal").value,
+      readProductSelectValue("ep-cat", "ep-cat-custom", "SIN DEFINIR"),
+      readProductSelectValue("ep-depto", "ep-depto-custom", "SIN DEFINIR"),
+      readProductSelectValue("ep-uc", null, "PZA"),
+      readProductSelectValue("ep-uv", null, "PZA"),
+      $("ep-receta").checked
+    );
+  });
+  $("ep-cat").addEventListener("change", () => {
+    const cus = $("ep-cat-custom");
+    if (!cus) return;
+    const isOtra = $("ep-cat").value === "__OTRA__";
+    cus.classList.toggle("hidden", !isOtra);
+    if (isOtra) cus.focus();
+  });
+  $("ep-depto").addEventListener("change", () => {
+    const cus = $("ep-depto-custom");
+    if (!cus) return;
+    const isOtra = $("ep-depto").value === "__OTRA__";
+    cus.classList.toggle("hidden", !isOtra);
+    if (isOtra) cus.focus();
+  });
+  $("ep-iva").addEventListener("change", syncEpIvaState);
+  $("ep-util1").addEventListener("change", recalcEpPv1FromUtil);
+  $("ep-venta").addEventListener("change", recalcEpUtilFromPv1);
+  $("ep-compra").addEventListener("change", recalcEpUtilFromPv1);
   $("btn-open-mass-price").addEventListener("click", () => $("modal-mass-price").classList.remove("hidden"));
   $("form-mass-price").addEventListener("submit", saveMassPrice);
   $("btn-open-scanner").addEventListener("click", () => openBarcodeScanner("inv_search"));

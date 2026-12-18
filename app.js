@@ -76,6 +76,7 @@ const state = {
   scanCandHits: 0,
   scanCandAt: 0,
   manualCodeCallback: null,
+  resurtidoPendingRemoveCode: "",
   liveConteoTimer: null,
   liveTimer: null,
   deferredInstallPrompt: null,
@@ -2353,9 +2354,10 @@ function renderResurtidoAdmin() {
       const fotoBtn = it.tiene_foto && it.foto_row_id
         ? `<button type="button" class="btn btn-cyan btn-xs" title="Ver foto" data-res-foto="${idx}">📷</button>`
         : "";
+      const delBtn = `<button type="button" class="btn btn-soft btn-xs" title="Quitar este producto de la recepción sin sumar" data-res-del="${idx}">🗑</button>`;
       const accionHtml = it.es_nuevo
-        ? `<div class="inv-actions">${fotoBtn}<button type="button" class="btn btn-accent btn-xs" data-res-add="${idx}">➕ Agregar</button></div>`
-        : `<div class="inv-actions">${fotoBtn}<span style="color:#059669;font-size:11.5px;font-weight:700;">✔ Sumar</span></div>`;
+        ? `<div class="inv-actions">${fotoBtn}<button type="button" class="btn btn-accent btn-xs" data-res-add="${idx}">➕ Agregar</button>${delBtn}</div>`
+        : `<div class="inv-actions">${fotoBtn}<span style="color:#059669;font-size:11.5px;font-weight:700;">✔ Sumar</span>${delBtn}</div>`;
       return `<tr>
         <td><code>${esc(it.codigo)}</code></td>
         <td><b>${esc(it.nombre)}</b>${it.es_nuevo ? ` <span class="badge badge-warn">⚠ No registrado</span>` : ""}</td>
@@ -2392,6 +2394,35 @@ function renderResurtidoAdmin() {
       });
     });
   });
+
+  tbody.querySelectorAll("button[data-res-del]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const it = ev.detalle[Number(btn.dataset.resDel)];
+      if (it) quitarItemResurtidoVivo(sid, it.codigo, it.nombre);
+    });
+  });
+}
+
+async function quitarItemResurtidoVivo(sid, codigo, nombre = "", silencioso = false) {
+  const cod = String(codigo || "").trim();
+  if (!sid || !cod) return;
+  if (!silencioso) {
+    if (!window.confirm(`¿Quitar "${nombre || cod}" (${cod}) de la cola de Recepción sin sumarlo al inventario?`)) {
+      return;
+    }
+  }
+  try {
+    await window.sivenClient.delete(
+      "conteo_activo_sucursales",
+      `sucursal_id=eq.${sid}&modo=eq.RESURTIDO&codigo_barras=ilike.${encodeURIComponent(cod)}`
+    );
+    if (!silencioso) {
+      toast(`🗑 "${nombre || cod}" retirado de la recepción.`);
+      await fetchResurtidoOnly(false, true);
+    }
+  } catch (err) {
+    if (!silencioso) toast(`⚠ Error al quitar producto: ${err.message}`);
+  }
 }
 
 function updateResPickPreview() {
@@ -3336,6 +3367,7 @@ function openNewProductModal(prefill = null) {
   const fromConteo = Boolean(pf.fromConteo);
   const fromResurtido = Boolean(pf.fromResurtido);
   $("ep-mode").value = fromResurtido ? "from_resurtido" : (fromConteo ? "from_conteo" : "create");
+  state.resurtidoPendingRemoveCode = fromResurtido ? String(pf.codigo_barras || "").trim() : "";
   $("ep-id").value = "";
   $("ep-orig-codigo").value = "";
   $("ep-orig-sucursal").value = "";
@@ -3402,6 +3434,7 @@ function openEditProductModal(id) {
   const it = findLoadedProductById(id);
   if (!it) return;
   $("ep-mode").value = "edit";
+  state.resurtidoPendingRemoveCode = "";
   $("ep-id").value = String(it.id);
   $("ep-orig-codigo").value = String(it.codigo_barras || "").trim();
   $("ep-orig-sucursal").value = String(it.sucursal_id || "");
@@ -3462,6 +3495,7 @@ function openDuplicateProductModal(id) {
   const it = findLoadedProductById(id);
   if (!it) return;
   $("ep-mode").value = "duplicate";
+  state.resurtidoPendingRemoveCode = "";
   $("ep-id").value = "";
   $("ep-orig-codigo").value = "";
   $("ep-orig-sucursal").value = "";
@@ -3649,6 +3683,19 @@ async function saveEditProduct(e) {
     renderKpisAndRanking();
     if (mode === "from_conteo" || state.activeTab === "conteos") {
       await fetchActiveCountOnly(false);
+    }
+    if (mode === "from_resurtido") {
+      const codsQuitar = new Set();
+      if (state.resurtidoPendingRemoveCode) codsQuitar.add(state.resurtidoPendingRemoveCode.toLowerCase());
+      if (codigo) codsQuitar.add(codigo.toLowerCase());
+      const codsOrig = [];
+      if (state.resurtidoPendingRemoveCode) codsOrig.push(state.resurtidoPendingRemoveCode);
+      if (codigo && !codsOrig.some((x) => x.toLowerCase() === codigo.toLowerCase())) codsOrig.push(codigo);
+      for (const cDel of codsOrig) {
+        await quitarItemResurtidoVivo(sid, cDel, nombre, true);
+      }
+      state.resurtidoPendingRemoveCode = "";
+      toast(`✅ Producto registrado con ${payloadBase.existencia} en stock y retirado de Recepción (sin duplicar).`);
     }
     if (mode === "from_resurtido" || state.activeTab === "resurtido") {
       await fetchResurtidoOnly(false);

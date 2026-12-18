@@ -78,7 +78,7 @@ const state = {
 };
 
 const INV_PAGE_SIZE = 20;
-const INV_COLS_SELECT = "id,sucursal_id,codigo_barras,clave_alterna,nombre,es_servicio,es_granel,requiere_receta,categoria,departamento,precio_compra,precio_venta,existencia,stock_minimo,stock_maximo,localizacion,eliminado,datos_extendidos";
+const INV_COLS_SELECT = "id,sucursal_id,codigo_barras,clave_alterna,nombre,es_servicio,es_granel,requiere_receta,aplica_iva,tasa_iva,categoria,departamento,precio_compra,precio_venta,existencia,stock_minimo,stock_maximo,localizacion,eliminado,datos_extendidos";
 
 // ==================== UTILIDADES ====================
 const $ = (id) => document.getElementById(id);
@@ -865,7 +865,7 @@ async function fetchInventarioCloud(page = 0, opts = {}) {
           const query = `select=${INV_COLS_SELECT}&eliminado=eq.false&es_servicio=eq.false&order=existencia.asc,nombre.asc&limit=400${sucFilter}${searchParam}`;
           const res = await window.sivenClient.selectWithCount("inventario_sucursales", query);
           if (reqId !== state.invReqSeq) return;
-          const allLow = res.rows.filter((it) => Number(it.existencia || 0) <= Math.max(1, Number(it.stock_minimo || 5)));
+          const allLow = res.rows.filter((it) => Number(it.existencia || 0) <= Number(it.stock_minimo || 0));
           state.invBajoCache = { key: cacheKey, rows: allLow };
         }
         const allLow = state.invBajoCache.rows || [];
@@ -971,8 +971,8 @@ function renderInventario() {
   tbody.innerHTML = rows
     .map((it) => {
       const ex = Number(it.existencia || 0);
-      const smin = Math.max(1, Number(it.stock_minimo || 5));
-      const badgeCls = it.es_servicio ? "badge-navy" : ex <= 0 ? "badge-danger" : ex <= smin ? "badge-warn" : "badge-ok";
+      const smin = Number(it.stock_minimo || 0);
+      const badgeCls = it.es_servicio ? "badge-navy" : ex <= 0 ? "badge-danger" : (smin > 0 && ex <= smin) ? "badge-warn" : "badge-ok";
       return `<tr>
         <td>${esc(sucursalName(it.sucursal_id))}</td>
         <td><code>${esc(it.codigo_barras)}</code></td>
@@ -1720,7 +1720,7 @@ function renderAbarrotes() {
 
   if (vista === "bajo") {
     thead.innerHTML = `<tr><th>Sucursal</th><th>Producto</th><th>Pasillo / Anaquel</th><th class="num">Stock</th><th class="num">Mín.</th><th class="num">Venta</th></tr>`;
-    const rows = itemsAb.filter((it) => !it.es_servicio && Number(it.existencia || 0) <= Math.max(1, Number(it.stock_minimo || 5)))
+    const rows = itemsAb.filter((it) => !it.es_servicio && Number(it.existencia || 0) <= Number(it.stock_minimo || 0))
       .filter((it) => !q || `${it.nombre} ${it.localizacion} ${it.codigo_barras}`.toLowerCase().includes(q));
     tbody.innerHTML = rows.length
       ? rows.slice(0, 200).map((it) => `<tr><td>${esc(sucursalName(it.sucursal_id))}</td><td><b>${esc(it.nombre)}</b></td><td>${esc(it.localizacion || "—")}</td><td class="num"><span class="badge badge-danger">${Number(it.existencia || 0)}</span></td><td class="num">${Number(it.stock_minimo || 5)}</td><td class="num">${money(it.precio_venta)}</td></tr>`).join("")
@@ -1991,11 +1991,12 @@ function openNewProductModal(prefill = null) {
   $("ep-compra").value = pf.precio_compra !== undefined ? Number(pf.precio_compra) : 0;
   $("ep-venta").value = pf.precio_venta !== undefined ? Number(pf.precio_venta) : 0;
   $("ep-stock").value = pf.existencia !== undefined ? Number(pf.existencia) : 0;
-  $("ep-min").value = pf.stock_minimo !== undefined ? Number(pf.stock_minimo) : 5;
+  $("ep-min").value = pf.stock_minimo !== undefined ? Number(pf.stock_minimo) : 0;
   populateProviderDatalist();
   $("ep-prov").value = pf.proveedor || extractProviderFromExt(pf.datos_extendidos) || "";
   $("ep-datos-ext").value = typeof pf.datos_extendidos === "string" && pf.datos_extendidos ? pf.datos_extendidos : "{}";
   $("ep-ubic").value = pf.localizacion || "";
+  $("ep-iva").checked = Boolean(pf.aplica_iva);
   $("ep-granel").checked = Boolean(pf.es_granel);
   $("ep-servicio").checked = Boolean(pf.es_servicio);
   $("ep-receta").checked = Boolean(pf.requiere_receta);
@@ -2029,11 +2030,12 @@ function openEditProductModal(id) {
   $("ep-compra").value = Number(it.precio_compra || 0);
   $("ep-venta").value = Number(it.precio_venta || 0);
   $("ep-stock").value = Number(it.existencia || 0);
-  $("ep-min").value = Number(it.stock_minimo || 5);
+  $("ep-min").value = it.stock_minimo != null ? Number(it.stock_minimo) : 0;
   populateProviderDatalist();
   $("ep-prov").value = extractProviderFromExt(it.datos_extendidos) || "";
   $("ep-datos-ext").value = typeof it.datos_extendidos === "string" && it.datos_extendidos ? it.datos_extendidos : "{}";
   $("ep-ubic").value = it.localizacion || "";
+  $("ep-iva").checked = Boolean(it.aplica_iva);
   $("ep-granel").checked = Boolean(it.es_granel);
   $("ep-servicio").checked = Boolean(it.es_servicio);
   $("ep-receta").checked = Boolean(it.requiere_receta);
@@ -2063,11 +2065,12 @@ function openDuplicateProductModal(id) {
   $("ep-compra").value = Number(it.precio_compra || 0);
   $("ep-venta").value = Number(it.precio_venta || 0);
   $("ep-stock").value = Number(it.existencia || 0);
-  $("ep-min").value = Number(it.stock_minimo || 5);
+  $("ep-min").value = it.stock_minimo != null ? Number(it.stock_minimo) : 0;
   populateProviderDatalist();
   $("ep-prov").value = extractProviderFromExt(it.datos_extendidos) || "";
   $("ep-datos-ext").value = typeof it.datos_extendidos === "string" && it.datos_extendidos ? it.datos_extendidos : "{}";
   $("ep-ubic").value = it.localizacion || "";
+  $("ep-iva").checked = Boolean(it.aplica_iva);
   $("ep-granel").checked = Boolean(it.es_granel);
   $("ep-servicio").checked = Boolean(it.es_servicio);
   $("ep-receta").checked = Boolean(it.requiere_receta);
@@ -2127,6 +2130,8 @@ async function saveEditProduct(e) {
     stock_minimo: Number($("ep-min").value || 0),
     localizacion: $("ep-ubic").value.trim(),
     datos_extendidos: mergeProviderIntoDatosExt($("ep-datos-ext").value, $("ep-prov").value, $("ep-compra").value),
+    aplica_iva: $("ep-iva").checked,
+    tasa_iva: $("ep-iva").checked ? 16.0 : 0.0,
     es_granel: $("ep-granel").checked,
     es_servicio: $("ep-servicio").checked,
     requiere_receta: $("ep-receta").checked,
@@ -2896,29 +2901,56 @@ function initAutoSelectInputs() {
     return TYPES_OK.has(tp);
   };
 
+  const isAllSelected = (el) => {
+    try {
+      const val = String(el.value || "");
+      if (!val) return false;
+      const tp = (el.type || "text").toLowerCase();
+      if (tp !== "number" && tp !== "email" && typeof el.selectionStart === "number" && typeof el.selectionEnd === "number") {
+        return el.selectionStart === 0 && el.selectionEnd === val.length;
+      }
+      return el.dataset.sivenAllSel === "1";
+    } catch (_e) {
+      return false;
+    }
+  };
+
   const selectAllSafe = (el) => {
-    if (!el || document.activeElement !== el || !el.value) return;
+    if (!el || document.activeElement !== el) return;
+    const val = String(el.value || "");
+    if (!val) return;
     try {
       el.select();
     } catch (_e) {}
     try {
       const tp = (el.type || "text").toLowerCase();
       if (tp !== "number" && tp !== "email" && typeof el.setSelectionRange === "function") {
-        el.setSelectionRange(0, el.value.length);
+        el.setSelectionRange(0, val.length);
       }
     } catch (_e) {}
+    el.dataset.sivenAllSel = "1";
   };
+
+  document.addEventListener("pointerdown", (e) => {
+    const el = e.target;
+    if (!isEligibleInput(el)) return;
+    // Si ya estaba todo seleccionado, un 2º clic/toque permite posicionar el cursor libremente
+    if (document.activeElement === el && isAllSelected(el)) {
+      el.dataset.sivenAutoSel = "0";
+      el.dataset.sivenAllSel = "0";
+    } else if (el.value) {
+      el.dataset.sivenAutoSel = "1";
+    }
+  }, true);
 
   document.addEventListener("focusin", (e) => {
     const el = e.target;
     if (!isEligibleInput(el) || !el.value) return;
-    el.dataset.sivenAutoSel = "1";
-    requestAnimationFrame(() => selectAllSafe(el));
-    setTimeout(() => selectAllSafe(el), 35);
-    clearTimeout(el._sivenAutoSelT);
-    el._sivenAutoSelT = setTimeout(() => {
-      if (el.dataset) delete el.dataset.sivenAutoSel;
-    }, 380);
+    if (el.dataset.sivenAutoSel !== "0") {
+      el.dataset.sivenAutoSel = "1";
+      requestAnimationFrame(() => selectAllSafe(el));
+      setTimeout(() => selectAllSafe(el), 40);
+    }
   });
 
   document.addEventListener("mouseup", (e) => {
@@ -2931,11 +2963,37 @@ function initAutoSelectInputs() {
     }
   });
 
+  document.addEventListener("click", (e) => {
+    const el = e.target;
+    if (!isEligibleInput(el)) return;
+    if (el.dataset.sivenAutoSel === "1") {
+      delete el.dataset.sivenAutoSel;
+      selectAllSafe(el);
+      setTimeout(() => selectAllSafe(el), 30);
+    }
+  });
+
   document.addEventListener("touchend", (e) => {
     const el = e.target;
     if (!isEligibleInput(el)) return;
     if (el.dataset.sivenAutoSel === "1") {
-      setTimeout(() => selectAllSafe(el), 25);
+      setTimeout(() => selectAllSafe(el), 35);
+      setTimeout(() => selectAllSafe(el), 90);
+    }
+  }, { passive: true });
+
+  document.addEventListener("input", (e) => {
+    const el = e.target;
+    if (isEligibleInput(el)) {
+      el.dataset.sivenAllSel = "0";
+    }
+  });
+
+  document.addEventListener("focusout", (e) => {
+    const el = e.target;
+    if (el && el.dataset) {
+      delete el.dataset.sivenAutoSel;
+      delete el.dataset.sivenAllSel;
     }
   });
 }

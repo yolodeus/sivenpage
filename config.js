@@ -718,7 +718,7 @@ class SivenSupabaseClient {
     }
   }
 
-  async applyResurtidoAtomic(sucursalId) {
+  async applyResurtidoAtomic(sucursalId, retried = false) {
     const sid = Number(sucursalId || 0);
     if (!sid) throw new Error("Sucursal inválida.");
     const res = await fetch(`${this.url}/rest/v1/rpc/siven_pwa_aplicar_resurtido`, {
@@ -726,6 +726,10 @@ class SivenSupabaseClient {
       headers: this.getHeaders({}),
       body: JSON.stringify({ p_sucursal_id: sid })
     });
+    if (res.status === 401 && !retried && this.sessionType === "admin" && this.authMode === "auth" && this.refreshToken) {
+      const ok = await this.refreshSessionIfNeeded();
+      if (ok) return this.applyResurtidoAtomic(sid, true);
+    }
     if (res.ok) {
       const data = await res.json();
       if (data && typeof data === "object") return data;

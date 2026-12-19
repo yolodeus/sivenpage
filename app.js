@@ -77,6 +77,7 @@ const state = {
   scanCandAt: 0,
   manualCodeCallback: null,
   resurtidoPendingRemoveCode: "",
+  pendingMarkColaRowIds: [],
   liveConteoTimer: null,
   liveTimer: null,
   deferredInstallPrompt: null,
@@ -654,6 +655,13 @@ function esc(txt) {
     .replace(/</g, "&lt;")
     .replace(/>/g, "&gt;")
     .replace(/"/g, "&quot;");
+}
+
+function escapeIlikeExact(txt) {
+  return String(txt == null ? "" : txt)
+    .replace(/\\/g, "\\\\")
+    .replace(/%/g, "\\%")
+    .replace(/_/g, "\\_");
 }
 
 function money(val) {
@@ -1693,24 +1701,32 @@ async function fetchActiveCountOnly(showToastMsg = false, silentStatus = false) 
     // si este Supabase aún no tiene la columna `modo` o `tiene_foto`, o falta recargar el esquema.
     let rows = [];
     try {
-      const resModo = await window.sivenClient.select(
+      const resApl = await window.sivenClient.select(
         "conteo_activo_sucursales",
-        `select=id,sucursal_id,codigo_barras,nombre,localizacion,zona,cantidad_contada,usuario,notas,ultima_actualizacion,tiene_foto,modo&sucursal_id=eq.${sid}&or=(modo.is.null,modo.neq.RESURTIDO)&order=ultima_actualizacion.desc&limit=1000`
+        `select=id,sucursal_id,codigo_barras,nombre,localizacion,zona,cantidad_contada,usuario,notas,ultima_actualizacion,tiene_foto,modo,aplicado&sucursal_id=eq.${sid}&or=(modo.is.null,modo.neq.RESURTIDO)&order=ultima_actualizacion.desc&limit=1000`
       );
-      rows = Array.isArray(resModo) ? resModo : [];
-    } catch (_eModo) {
+      rows = Array.isArray(resApl) ? resApl : [];
+    } catch (_eApl) {
       try {
-        const resFoto = await window.sivenClient.select(
+        const resModo = await window.sivenClient.select(
           "conteo_activo_sucursales",
-          `select=id,sucursal_id,codigo_barras,nombre,localizacion,zona,cantidad_contada,usuario,notas,ultima_actualizacion,tiene_foto&sucursal_id=eq.${sid}&order=ultima_actualizacion.desc&limit=1000`
+          `select=id,sucursal_id,codigo_barras,nombre,localizacion,zona,cantidad_contada,usuario,notas,ultima_actualizacion,tiene_foto,modo&sucursal_id=eq.${sid}&or=(modo.is.null,modo.neq.RESURTIDO)&order=ultima_actualizacion.desc&limit=1000`
         );
-        rows = Array.isArray(resFoto) ? resFoto : [];
-      } catch (_eFoto) {
-        const resBase = await window.sivenClient.select(
-          "conteo_activo_sucursales",
-          `select=id,sucursal_id,codigo_barras,nombre,localizacion,zona,cantidad_contada,usuario,notas,ultima_actualizacion&sucursal_id=eq.${sid}&order=ultima_actualizacion.desc&limit=1000`
-        );
-        rows = Array.isArray(resBase) ? resBase : [];
+        rows = Array.isArray(resModo) ? resModo : [];
+      } catch (_eModo) {
+        try {
+          const resFoto = await window.sivenClient.select(
+            "conteo_activo_sucursales",
+            `select=id,sucursal_id,codigo_barras,nombre,localizacion,zona,cantidad_contada,usuario,notas,ultima_actualizacion,tiene_foto&sucursal_id=eq.${sid}&order=ultima_actualizacion.desc&limit=1000`
+          );
+          rows = Array.isArray(resFoto) ? resFoto : [];
+        } catch (_eFoto) {
+          const resBase = await window.sivenClient.select(
+            "conteo_activo_sucursales",
+            `select=id,sucursal_id,codigo_barras,nombre,localizacion,zona,cantidad_contada,usuario,notas,ultima_actualizacion&sucursal_id=eq.${sid}&order=ultima_actualizacion.desc&limit=1000`
+          );
+          rows = Array.isArray(resBase) ? resBase : [];
+        }
       }
     }
     state.conteoVivoRows = rows;
@@ -1730,7 +1746,7 @@ async function fetchActiveCountOnly(showToastMsg = false, silentStatus = false) 
         const chunk = codigosUnicos.slice(i, i + 60).map((c) => `"${c.split('"').join('')}"`).join(",");
         const fresh = await safeSelect(
           "inventario_sucursales",
-          `select=codigo_barras,nombre,localizacion,existencia,precio_compra,precio_venta&sucursal_id=eq.${sid}&eliminado=eq.false&codigo_barras=in.(${encodeURIComponent(chunk)})`
+          `select=id,codigo_barras,nombre,localizacion,existencia,precio_compra,precio_venta&sucursal_id=eq.${sid}&eliminado=eq.false&codigo_barras=in.(${encodeURIComponent(chunk)})`
         );
         for (const f of fresh) {
           invMap[String(f.codigo_barras || "").trim().toLowerCase()] = f;
@@ -1755,12 +1771,39 @@ async function fetchActiveCountOnly(showToastMsg = false, silentStatus = false) 
   }
 }
 
+function isColaRowApplied(r) {
+  if (!r) return false;
+  return Boolean(r.aplicado) || /\[(APLICADO|AGREGADO|APROBADO|SUMADO)\]/i.test(String(r.notas || ""));
+}
+
+async function marcarFilasColaAplicadas(rowIds, etiqueta = "[APLICADO]") {
+  const ids = Array.from(new Set((rowIds || []).map((x) => Number(x)).filter((x) => x > 0)));
+  if (!ids.length) return;
+  const tag = String(etiqueta || "[APLICADO]").trim();
+  for (let i = 0; i < ids.length; i += 60) {
+    const chunk = ids.slice(i, i + 60).join(",");
+    try {
+      await window.sivenClient.update("conteo_activo_sucursales", `id=in.(${chunk})`, {
+        aplicado: true,
+        notas: tag
+      });
+    } catch (eUp) {
+      if (/aplicado|42703/i.test(String((eUp && eUp.message) || ""))) {
+        await window.sivenClient.update("conteo_activo_sucursales", `id=in.(${chunk})`, {
+          notas: tag
+        });
+      } else {
+        throw eUp;
+      }
+    }
+  }
+}
+
 function buildConteoVivoEvaluado() {
   const rows = state.conteoVivoRows || [];
   const invMap = state.conteoVivoInvMap || {};
   let faltantes = 0, sobrantes = 0, cuadrados = 0, difCostoTot = 0, difVentaTot = 0, piezasTot = 0;
 
-  // Agrupar por código de barras para SUMAR los conteos de 2 o más empleados sin que se sobrescriban
   const agrupados = new Map();
   for (const r of rows) {
     const cod = String(r.codigo_barras || "").trim();
@@ -1775,16 +1818,22 @@ function buildConteoVivoEvaluado() {
     const locRow = String(r.localizacion || "").trim();
     const notaRow = String(r.notas || "").trim();
     const tsRow = String(r.ultima_actualizacion || "");
+    const rowApplied = isColaRowApplied(r);
 
     if (!agrupados.has(key)) {
       agrupados.set(key, {
         id: r.id,
+        rowIds: [r.id],
+        pendingRowIds: rowApplied ? [] : [r.id],
         codigo: cod,
         nombre: nomRow || cod,
         tieneDescReal: esDescReal,
         localizacion: locRow,
         zonas: zonaRow ? [zonaRow] : [],
-        contado: cantRow,
+        contadoPendiente: rowApplied ? 0 : cantRow,
+        contadoTotal: cantRow,
+        allApplied: rowApplied,
+        appliedTag: rowApplied ? notaRow : "",
         usuarios: usrRow ? [usrRow] : [],
         notas: notaRow ? [notaRow] : [],
         actualizado: tsRow || "—",
@@ -1793,39 +1842,41 @@ function buildConteoVivoEvaluado() {
       });
     } else {
       const g = agrupados.get(key);
-      g.contado = Math.round((g.contado + cantRow) * 1000) / 1000;
-      if (!g.tieneDescReal && esDescReal) {
-        g.nombre = nomRow;
-        g.tieneDescReal = true;
+      g.rowIds.push(r.id);
+      if (!rowApplied) {
+        g.pendingRowIds.push(r.id);
+        g.contadoPendiente = Math.round((g.contadoPendiente + cantRow) * 1000) / 1000;
+        g.allApplied = false;
       }
+      g.contadoTotal = Math.round((g.contadoTotal + cantRow) * 1000) / 1000;
+      if (!g.tieneDescReal && esDescReal) { g.nombre = nomRow; g.tieneDescReal = true; }
       if (!g.localizacion && locRow) g.localizacion = locRow;
       if (zonaRow && !g.zonas.includes(zonaRow)) g.zonas.push(zonaRow);
       if (usrRow && !g.usuarios.includes(usrRow)) g.usuarios.push(usrRow);
       if (notaRow && !g.notas.includes(notaRow)) g.notas.push(notaRow);
       if (tsRow && tsRow > g.actualizado) g.actualizado = tsRow;
-      if (r.tiene_foto && !g.fotoRowId) {
-        g.tieneFoto = true;
-        g.fotoRowId = r.id;
-      }
+      if (r.tiene_foto && !g.fotoRowId) { g.tieneFoto = true; g.fotoRowId = r.id; }
     }
   }
 
   const detalle = [];
   for (const g of agrupados.values()) {
     const ref = invMap[g.codigo.toLowerCase()];
-    const contado = g.contado;
+    const contado = g.allApplied ? g.contadoTotal : g.contadoPendiente;
     const sistema = ref ? Math.round(Number(ref.existencia || 0) * 1000) / 1000 : 0;
     const cu = ref ? Number(ref.precio_compra || 0) : 0;
     const pv = ref ? Number(ref.precio_venta || 0) : 0;
-    const dif = ref ? Math.round((contado - sistema) * 1000) / 1000 : 0;
-    const impC = ref ? Math.round(dif * cu * 100) / 100 : 0;
-    const impV = ref ? Math.round(dif * pv * 100) / 100 : 0;
+    const dif = (ref && !g.allApplied) ? Math.round((contado - sistema) * 1000) / 1000 : 0;
+    const impC = (ref && !g.allApplied) ? Math.round(dif * cu * 100) / 100 : 0;
+    const impV = (ref && !g.allApplied) ? Math.round(dif * pv * 100) / 100 : 0;
 
     let estatus = "CUADRADO";
-    if (!ref) {
+    if (g.allApplied) {
+      estatus = /\[AGREGADO\]/i.test(g.appliedTag) ? "AGREGADO" : "APROBADO";
+    } else if (!ref) {
       estatus = "NO_EN_CATALOGO";
     } else {
-      piezasTot += contado;
+      piezasTot = Math.round((piezasTot + contado) * 1000) / 1000;
       difCostoTot = Math.round((difCostoTot + impC) * 100) / 100;
       difVentaTot = Math.round((difVentaTot + impV) * 100) / 100;
       if (Math.abs(dif) < 0.001) { estatus = "CUADRADO"; cuadrados++; }
@@ -1835,7 +1886,11 @@ function buildConteoVivoEvaluado() {
 
     detalle.push({
       id: g.id,
-      codigo: g.codigo,
+      inv_id: ref && ref.id ? Number(ref.id) : 0,
+      row_ids: g.rowIds,
+      pending_row_ids: g.pendingRowIds,
+      codigo: (ref && ref.codigo_barras) ? String(ref.codigo_barras).trim() : g.codigo,
+      codigo_cola: g.codigo,
       nombre: (ref && ref.nombre) || g.nombre || g.codigo,
       localizacion: (ref && ref.localizacion) || g.localizacion || "",
       zona: g.zonas.join(" / ") || "Conteo General",
@@ -1845,6 +1900,7 @@ function buildConteoVivoEvaluado() {
       dif_costo: impC,
       dif_venta: impV,
       estatus,
+      aplicado: g.allApplied,
       usuario: g.usuarios.join(", ") || "—",
       notas: g.notas.join(" | "),
       actualizado: g.actualizado,
@@ -1852,35 +1908,8 @@ function buildConteoVivoEvaluado() {
       foto_row_id: g.fotoRowId
     });
   }
-  return { detalle, faltantes, sobrantes, cuadrados, difCostoTot, difVentaTot, piezasTot: Math.round(piezasTot * 1000) / 1000 };
-}
 
-async function openConteoFotoModal(rowId, nombre, codigo, usuario) {
-  if (!rowId) return;
-  $("cf-title").textContent = `📷 ${nombre || codigo}`;
-  $("cf-meta").textContent = `Código: ${codigo} · Capturada por: ${usuario || "Empleado"}`;
-  $("cf-img").classList.add("hidden");
-  $("cf-loading").classList.remove("hidden");
-  $("cf-loading").textContent = "⏳ Descargando foto ligera...";
-  $("modal-conteo-foto").classList.remove("hidden");
-
-  try {
-    let b64 = state.conteoFotoCache[rowId];
-    if (!b64) {
-      const res = await safeSelect("conteo_activo_sucursales", `select=foto_b64&id=eq.${Number(rowId)}&limit=1`);
-      b64 = res && res[0] && res[0].foto_b64 ? String(res[0].foto_b64) : "";
-      if (b64) state.conteoFotoCache[rowId] = b64;
-    }
-    if (!b64) {
-      $("cf-loading").textContent = "⚠ No se encontró la foto (es posible que el conteo ya haya sido cerrado).";
-      return;
-    }
-    $("cf-img").src = b64;
-    $("cf-loading").classList.add("hidden");
-    $("cf-img").classList.remove("hidden");
-  } catch (err) {
-    $("cf-loading").textContent = `⚠ Error al cargar foto: ${err.message}`;
-  }
+  return { detalle, faltantes, sobrantes, cuadrados, difCostoTot, difVentaTot, piezasTot };
 }
 
 function renderConteoVivoAdmin() {
@@ -1888,6 +1917,7 @@ function renderConteoVivoAdmin() {
   if (!tbody) return;
   const ev = buildConteoVivoEvaluado();
 
+  const pendientesConteo = ev.detalle.filter((x) => !x.aplicado && x.estatus !== "NO_EN_CATALOGO");
   $("kcv-skus").textContent = String(ev.detalle.length);
   $("kcv-dif").textContent = `${ev.faltantes} / ${ev.sobrantes}`;
   $("kcv-ok").textContent = String(ev.cuadrados);
@@ -1899,19 +1929,18 @@ function renderConteoVivoAdmin() {
   }
 
   const hasRows = ev.detalle.length > 0;
-  $("btn-cv-aprobar").disabled = !hasRows;
-  $("btn-cv-aprobar-sin").disabled = !hasRows;
+  $("btn-cv-aprobar").disabled = pendientesConteo.length === 0;
+  $("btn-cv-aprobar-sin").disabled = pendientesConteo.length === 0;
   $("btn-cv-vaciar").disabled = !hasRows;
 
   if (!hasRows) {
     renderClientPager("cv-pager-bar", 0, 0, () => {});
     const sid = getActiveCountBranchId();
     const nomSuc = sid ? sucursalName(sid) : "esta sucursal";
-    tbody.innerHTML = `<tr><td colspan="10" class="empty-state">⚪ La tabla de conteo de <b>${esc(nomSuc)}</b> está vacía.<br>En cuanto tus empleados escaneen productos en su celular, aparecerán aquí <b>automáticamente al instante</b> comparados contra el sistema.</td></tr>`;
+    tbody.innerHTML = `<tr><td colspan="10" class="empty-state">⚪ La tabla de conteo de <b>${esc(nomSuc)}</b> está vacía.<br>En cuanto tus empleados escaneen productos en su celular, aparecerán aquí <b>automáticamente al instante</b> comparando Conteo vs. Sistema.</td></tr>`;
     return;
   }
 
-  const sid = getActiveCountBranchId();
   const cvPg = renderClientPager("cv-pager-bar", ev.detalle.length, state.cvPage, (p) => {
     state.cvPage = p;
     renderConteoVivoAdmin();
@@ -1919,27 +1948,36 @@ function renderConteoVivoAdmin() {
   state.cvPage = cvPg.page;
   const cvSlice = ev.detalle.slice(cvPg.start, cvPg.end);
 
+  const sid = getActiveCountBranchId();
   tbody.innerHTML = cvSlice
     .map((it, relIdx) => {
       const idx = cvPg.start + relIdx;
       const esNuevo = it.estatus === "NO_EN_CATALOGO";
-      const difCls = it.estatus === "FALTANTE" ? "dif-neg" : it.estatus === "SOBRANTE" ? "dif-pos" : esNuevo ? "dif-pos" : "dif-ok";
+      const esAplicado = Boolean(it.aplicado);
+      const ocultarNums = esNuevo || it.estatus === "AGREGADO";
+      const difCls = it.estatus === "FALTANTE" ? "dif-neg" : it.estatus === "SOBRANTE" ? "dif-pos" : "dif-ok";
       const zonaTxt = [it.zona, it.localizacion].filter(Boolean).join(" · ") || "—";
       const horaTxt = String(it.actualizado || "").slice(11, 19) || it.actualizado;
       const fotoBtnHtml = it.tiene_foto && it.foto_row_id
         ? `<button type="button" class="btn btn-cyan btn-xs" title="Ver foto enviada por empleado" data-foto-cv-idx="${idx}">📷 Foto</button>`
         : "";
-      const accionHtml = esNuevo
-        ? `<div class="inv-actions">${fotoBtnHtml}<button type="button" class="btn btn-accent btn-xs" data-add-cv-idx="${idx}">➕ Agregar</button></div>`
-        : `<div class="inv-actions">${fotoBtnHtml}<span style="color:#64748b;font-size:11.5px;">✔ Registrado</span></div>`;
+      let accionHtml = "";
+      if (esNuevo) {
+        accionHtml = `<div class="inv-actions">${fotoBtnHtml}<button type="button" class="btn btn-accent btn-xs" data-add-cv-idx="${idx}">➕ Agregar</button></div>`;
+      } else if (esAplicado) {
+        const lblA = it.estatus === "AGREGADO" ? "✅ Agregado" : "✅ Aprobado";
+        accionHtml = `<div class="inv-actions">${fotoBtnHtml}<span class="badge badge-ok">${lblA}</span></div>`;
+      } else {
+        accionHtml = `<div class="inv-actions">${fotoBtnHtml}<span style="color:#64748b;font-size:11.5px;">✔ Registrado</span></div>`;
+      }
       return `<tr>
         <td><code>${esc(it.codigo)}</code></td>
         <td><b>${esc(it.nombre)}</b>${esNuevo ? ` <span class="badge badge-warn">⚠ No registrado</span>` : ""}</td>
         <td>${esc(zonaTxt)}</td>
-        <td class="num">${esNuevo ? "" : `<b>${it.contado}</b>`}</td>
-        <td class="num">${esNuevo ? "" : it.teorico}</td>
-        <td class="num ${esNuevo ? "" : difCls}">${esNuevo ? "" : `${it.diferencia > 0 ? "+" : ""}${it.diferencia}`}</td>
-        <td class="num ${esNuevo ? "" : difCls}">${esNuevo ? "" : `${it.dif_costo >= 0 ? "+" : ""}${money(it.dif_costo)}`}</td>
+        <td class="num">${ocultarNums ? "" : `<b>${it.contado}</b>`}</td>
+        <td class="num">${ocultarNums ? "" : it.teorico}</td>
+        <td class="num ${ocultarNums || esAplicado ? "" : difCls}">${ocultarNums || esAplicado ? "" : `${it.diferencia > 0 ? "+" : ""}${it.diferencia}`}</td>
+        <td class="num ${ocultarNums || esAplicado ? "" : difCls}">${ocultarNums || esAplicado ? "" : `${it.dif_costo >= 0 ? "+" : ""}${money(it.dif_costo)}`}</td>
         <td>${esc(it.usuario)}</td>
         <td>${esc(horaTxt)}</td>
         <td>${accionHtml}</td>
@@ -1966,7 +2004,8 @@ function renderConteoVivoAdmin() {
         nombre: nombreSugerido,
         existencia: Number(it.contado || 0),
         localizacion: it.localizacion || (it.zona && it.zona !== "Conteo General" ? it.zona : ""),
-        fromConteo: true
+        fromConteo: true,
+        colaRowIds: it.row_ids || []
       });
     });
   });
@@ -1976,10 +2015,13 @@ async function aprobarConteoVivo(actualizarInventario = true) {
   const sid = getActiveCountBranchId();
   if (!sid) return;
   const ev = buildConteoVivoEvaluado();
-  if (!ev.detalle.length) return;
+  const pendientes = ev.detalle.filter((x) => !x.aplicado && x.estatus !== "NO_EN_CATALOGO");
+  if (!pendientes.length) {
+    toast("No hay productos registrados pendientes por aprobar en el conteo.");
+    return;
+  }
 
-  // ÚNICAMENTE artículos con diferencia real (FALTANTE o SOBRANTE). Los CUADRADOS quedan intactos.
-  const conDiferencia = ev.detalle.filter(
+  const conDiferencia = pendientes.filter(
     (x) => (x.estatus === "FALTANTE" || x.estatus === "SOBRANTE") && Math.abs(Number(x.diferencia || 0)) >= 0.001
   );
   const nomSuc = sucursalName(sid);
@@ -1989,11 +2031,11 @@ async function aprobarConteoVivo(actualizarInventario = true) {
       `• Productos con diferencia a actualizar: ${conDiferencia.length} (Faltantes: ${ev.faltantes} · Sobrantes: ${ev.sobrantes})\n` +
       `• Productos cuadrados (quedan INTACTOS, sin tocar BD): ${ev.cuadrados}\n` +
       `• Impacto a costo: ${ev.difCostoTot >= 0 ? "+" : ""}${money(ev.difCostoTot)}\n\n` +
-      `Solo se actualizará el stock de los ${conDiferencia.length} artículo(s) con diferencia, se guardará el registro de auditoría y la tabla quedará vacía.`
+      `No se borrará ningún producto de la tabla: los aprobados quedarán marcados como "✅ Aprobado" y los productos nuevos seguirán disponibles para agregar.`
     : `¿APROBAR SIN ACTUALIZAR el conteo de "${nomSuc}"?\n\n` +
-      `• Productos contados: ${ev.detalle.length} (Faltantes: ${ev.faltantes} · Sobrantes: ${ev.sobrantes} · Cuadrados: ${ev.cuadrados})\n` +
+      `• Productos pendientes a archivar: ${pendientes.length} (Faltantes: ${ev.faltantes} · Sobrantes: ${ev.sobrantes} · Cuadrados: ${ev.cuadrados})\n` +
       `• Impacto a costo: ${ev.difCostoTot >= 0 ? "+" : ""}${money(ev.difCostoTot)}\n\n` +
-      `NO se modificará ningún stock en el inventario; únicamente se guardará el registro de la auditoría en el historial y la tabla quedará vacía.`;
+      `NO se modificará ningún stock ni se borrarán filas de la tabla; quedará archivado como auditoría y marcado como "✅ Aprobado".`;
 
   if (!window.confirm(msgConfirm)) return;
 
@@ -2011,9 +2053,12 @@ async function aprobarConteoVivo(actualizarInventario = true) {
 
     if (actualizarInventario) {
       for (const it of conDiferencia) {
+        const filtroUpd = it.inv_id > 0
+          ? `id=eq.${it.inv_id}`
+          : `sucursal_id=eq.${sid}&codigo_barras=ilike.${encodeURIComponent(escapeIlikeExact(it.codigo))}`;
         await window.sivenClient.update(
           "inventario_sucursales",
-          `sucursal_id=eq.${sid}&codigo_barras=eq.${encodeURIComponent(it.codigo)}`,
+          filtroUpd,
           {
             existencia: Number(it.contado || 0),
             actualizado_por_admin: true,
@@ -2024,13 +2069,12 @@ async function aprobarConteoVivo(actualizarInventario = true) {
       }
     }
 
-    // Archivar registro compacto de auditoría en el historial (`giros_datos_nube`)
-    const zonas = Array.from(new Set(ev.detalle.map((x) => x.zona).filter(Boolean))).join(", ");
-    const emps = Array.from(new Set(ev.detalle.map((x) => x.usuario).filter(Boolean))).join(", ");
-    const notas = Array.from(new Set(ev.detalle.map((x) => x.notas).filter(Boolean))).join(" | ");
+    const zonas = Array.from(new Set(pendientes.map((x) => x.zona).filter(Boolean))).join(", ");
+    const emps = Array.from(new Set(pendientes.map((x) => x.usuario).filter(Boolean))).join(", ");
+    const notas = Array.from(new Set(pendientes.map((x) => x.notas).filter(Boolean))).join(" | ");
     const folio = `CNT-VIVO-${Date.now().toString().slice(-6)}`;
 
-    const detalleCompacto = ev.detalle.map((x) => ({
+    const detalleCompacto = pendientes.map((x) => ({
       codigo: x.codigo,
       nombre: x.nombre,
       localizacion: x.localizacion || "",
@@ -2052,13 +2096,13 @@ async function aprobarConteoVivo(actualizarInventario = true) {
       fecha_aprobacion: ahora,
       notas,
       actualizados,
-      intactos: actualizarInventario ? ev.cuadrados : ev.detalle.length,
+      intactos: actualizarInventario ? ev.cuadrados : pendientes.length,
       faltantes: ev.faltantes,
       sobrantes: ev.sobrantes,
       cuadrados: ev.cuadrados,
       dif_costo_total: ev.difCostoTot,
       dif_venta_total: ev.difVentaTot,
-      total_skus: ev.detalle.length,
+      total_skus: pendientes.length,
       total_piezas: ev.piezasTot,
       detalle: detalleCompacto
     };
@@ -2073,14 +2117,14 @@ async function aprobarConteoVivo(actualizarInventario = true) {
       ultima_actualizacion: ahora
     });
 
-    // Vaciar tabla activa de esa sucursal para dejarla limpia para el siguiente conteo
-    await deleteConteoActivoPorModo(sid, "CONTEO");
-    state.conteoFotoCache = {};
+    // NO BORRAR filas: marcar únicamente las filas aprobadas como aplicado = true
+    const idsMarcar = pendientes.flatMap((x) => x.pending_row_ids || x.row_ids || []);
+    await marcarFilasColaAplicadas(idsMarcar, "[APROBADO]");
 
     toast(
       actualizarInventario
-        ? `✅ Conteo ${folio} aprobado: ${actualizados} producto(s) con diferencia actualizados (${ev.cuadrados} intactos).`
-        : `📝 Auditoría ${folio} guardada sin modificar el inventario.`
+        ? `✅ Conteo ${folio} aprobado: ${actualizados} producto(s) actualizados (registros conservados en tabla).`
+        : `📝 Auditoría ${folio} guardada sin modificar el inventario (registros conservados en tabla).`
     );
     await refreshAllData();
   } catch (err) {
@@ -2176,17 +2220,29 @@ async function fetchResurtidoOnly(showToastMsg = false, silentStatus = false) {
     let rows = [];
     let faltaModo = false;
     try {
-      const resM = await window.sivenClient.select(
+      const resA = await window.sivenClient.select(
         "conteo_activo_sucursales",
-        `select=id,sucursal_id,codigo_barras,nombre,localizacion,zona,cantidad_contada,usuario,notas,ultima_actualizacion,tiene_foto,modo&sucursal_id=eq.${sid}&modo=eq.RESURTIDO&order=ultima_actualizacion.desc&limit=1000`
+        `select=id,sucursal_id,codigo_barras,nombre,localizacion,zona,cantidad_contada,usuario,notas,ultima_actualizacion,tiene_foto,modo,aplicado&sucursal_id=eq.${sid}&modo=eq.RESURTIDO&order=ultima_actualizacion.desc&limit=1000`
       );
-      rows = Array.isArray(resM) ? resM : [];
-    } catch (eM) {
-      if (/modo|42703/i.test(String((eM && eM.message) || ""))) {
-        faltaModo = true;
-        rows = [];
+      rows = Array.isArray(resA) ? resA : [];
+    } catch (eA) {
+      if (/aplicado|42703/i.test(String((eA && eA.message) || ""))) {
+        try {
+          const resM = await window.sivenClient.select(
+            "conteo_activo_sucursales",
+            `select=id,sucursal_id,codigo_barras,nombre,localizacion,zona,cantidad_contada,usuario,notas,ultima_actualizacion,tiene_foto,modo&sucursal_id=eq.${sid}&modo=eq.RESURTIDO&order=ultima_actualizacion.desc&limit=1000`
+          );
+          rows = Array.isArray(resM) ? resM : [];
+        } catch (eM) {
+          if (/modo|42703/i.test(String((eM && eM.message) || ""))) {
+            faltaModo = true;
+            rows = [];
+          } else {
+            throw eM;
+          }
+        }
       } else {
-        throw eM;
+        throw eA;
       }
     }
     state.resurtidoRows = rows;
@@ -2203,7 +2259,7 @@ async function fetchResurtidoOnly(showToastMsg = false, silentStatus = false) {
         const chunk = cods.slice(i, i + 60).map((c) => `"${c.split('"').join('')}"`).join(",");
         const fresh = await safeSelect(
           "inventario_sucursales",
-          `select=codigo_barras,nombre,localizacion,existencia,precio_compra,precio_venta&sucursal_id=eq.${sid}&eliminado=eq.false&codigo_barras=in.(${encodeURIComponent(chunk)})`
+          `select=id,codigo_barras,nombre,localizacion,existencia,precio_compra,precio_venta&sucursal_id=eq.${sid}&eliminado=eq.false&codigo_barras=in.(${encodeURIComponent(chunk)})`
         );
         for (const f of fresh) {
           invMap[String(f.codigo_barras || "").trim().toLowerCase()] = f;
@@ -2215,7 +2271,7 @@ async function fetchResurtidoOnly(showToastMsg = false, silentStatus = false) {
 
     if (stLbl) {
       if (faltaModo) {
-        stLbl.textContent = "⚠ Abre SIVEN PC (v2.20.3+) una vez para activar automáticamente Recibir Pedido en este Supabase.";
+        stLbl.textContent = "⚠ Abre SIVEN PC (v2.20.6+) una vez para activar automáticamente Recibir Pedido en este Supabase.";
       } else {
         const huboFin = rows.some((r) => String(r.notas || "").includes("[FINALIZADO]"));
         const tagFin = huboFin ? " · ✅ RECEPCIÓN FINALIZADA POR EMPLEADO" : "";
@@ -2247,16 +2303,23 @@ function buildResurtidoEvaluado() {
     const esDescReal = nomRow && nomRow.toLowerCase() !== key && !/^(no registrado|\[sin registrar\])/i.test(nomRow);
     const usrRow = String(r.usuario || "").trim();
     const locRow = String(r.localizacion || "").trim();
+    const notaRow = String(r.notas || "").trim();
     const tsRow = String(r.ultima_actualizacion || "");
+    const rowApplied = isColaRowApplied(r);
 
     if (!agrupados.has(key)) {
       agrupados.set(key, {
         id: r.id,
+        rowIds: [r.id],
+        pendingRowIds: rowApplied ? [] : [r.id],
         codigo: cod,
         nombre: nomRow || cod,
         tieneDescReal: esDescReal,
         localizacion: locRow,
-        llegaron: cantRow,
+        llegaronPendiente: rowApplied ? 0 : cantRow,
+        llegaronTotal: cantRow,
+        allApplied: rowApplied,
+        appliedTag: rowApplied ? notaRow : "",
         usuarios: usrRow ? [usrRow] : [],
         actualizado: tsRow || "—",
         tieneFoto: Boolean(r.tiene_foto),
@@ -2264,7 +2327,13 @@ function buildResurtidoEvaluado() {
       });
     } else {
       const g = agrupados.get(key);
-      g.llegaron = Math.round((g.llegaron + cantRow) * 1000) / 1000;
+      g.rowIds.push(r.id);
+      if (!rowApplied) {
+        g.pendingRowIds.push(r.id);
+        g.llegaronPendiente = Math.round((g.llegaronPendiente + cantRow) * 1000) / 1000;
+        g.allApplied = false;
+      }
+      g.llegaronTotal = Math.round((g.llegaronTotal + cantRow) * 1000) / 1000;
       if (!g.tieneDescReal && esDescReal) { g.nombre = nomRow; g.tieneDescReal = true; }
       if (!g.localizacion && locRow) g.localizacion = locRow;
       if (usrRow && !g.usuarios.includes(usrRow)) g.usuarios.push(usrRow);
@@ -2280,29 +2349,36 @@ function buildResurtidoEvaluado() {
 
   for (const g of agrupados.values()) {
     const ref = invMap[g.codigo.toLowerCase()];
-    const esNuevo = !ref;
+    const esNuevo = !ref && !g.allApplied;
+    const llegaron = g.allApplied ? g.llegaronTotal : g.llegaronPendiente;
     const stockActual = ref ? Math.round(Number(ref.existencia || 0) * 1000) / 1000 : 0;
-    const nuevoStock = ref ? Math.round((stockActual + g.llegaron) * 1000) / 1000 : 0;
+    const nuevoStock = (ref && !g.allApplied) ? Math.round((stockActual + llegaron) * 1000) / 1000 : stockActual;
     const cu = ref ? Number(ref.precio_compra || 0) : 0;
-    const costoEntrada = ref ? Math.round(g.llegaron * cu * 100) / 100 : 0;
+    const costoEntrada = (ref && !g.allApplied) ? Math.round(llegaron * cu * 100) / 100 : 0;
 
     if (esNuevo) {
       nuevos++;
-    } else {
-      piezasSumar = Math.round((piezasSumar + g.llegaron) * 1000) / 1000;
+    } else if (!g.allApplied) {
+      piezasSumar = Math.round((piezasSumar + llegaron) * 1000) / 1000;
       costoTotal = Math.round((costoTotal + costoEntrada) * 100) / 100;
     }
 
     detalle.push({
       id: g.id,
-      codigo: g.codigo,
+      inv_id: ref && ref.id ? Number(ref.id) : 0,
+      row_ids: g.rowIds,
+      pending_row_ids: g.pendingRowIds,
+      codigo: (ref && ref.codigo_barras) ? String(ref.codigo_barras).trim() : g.codigo,
+      codigo_cola: g.codigo,
       nombre: (ref && ref.nombre) || g.nombre || g.codigo,
       localizacion: (ref && ref.localizacion) || g.localizacion || "",
       stock_actual: stockActual,
-      llegaron: g.llegaron,
+      llegaron,
       nuevo_stock: nuevoStock,
       costo_entrada: costoEntrada,
       es_nuevo: esNuevo,
+      aplicado: g.allApplied,
+      applied_tag: g.appliedTag,
       usuario: g.usuarios.join(", ") || "—",
       actualizado: g.actualizado,
       tiene_foto: g.tieneFoto,
@@ -2317,6 +2393,7 @@ function renderResurtidoAdmin() {
   if (!tbody) return;
   const ev = buildResurtidoEvaluado();
 
+  const pendientesSumar = ev.detalle.filter((x) => !x.aplicado && !x.es_nuevo && Number(x.llegaron || 0) > 0);
   $("kr-skus").textContent = String(ev.detalle.length);
   $("kr-piezas").textContent = `+${ev.piezasSumar}`;
   $("kr-nuevos").textContent = String(ev.nuevos);
@@ -2328,7 +2405,7 @@ function renderResurtidoAdmin() {
   }
 
   const hasRows = ev.detalle.length > 0;
-  $("btn-res-aplicar").disabled = !hasRows;
+  $("btn-res-aplicar").disabled = pendientesSumar.length === 0;
   $("btn-res-vaciar").disabled = !hasRows;
 
   if (!hasRows) {
@@ -2355,16 +2432,23 @@ function renderResurtidoAdmin() {
         ? `<button type="button" class="btn btn-cyan btn-xs" title="Ver foto" data-res-foto="${idx}">📷</button>`
         : "";
       const delBtn = `<button type="button" class="btn btn-soft btn-xs" title="Quitar este producto de la recepción sin sumar" data-res-del="${idx}">🗑</button>`;
-      const accionHtml = it.es_nuevo
-        ? `<div class="inv-actions">${fotoBtn}<button type="button" class="btn btn-accent btn-xs" data-res-add="${idx}">➕ Agregar</button>${delBtn}</div>`
-        : `<div class="inv-actions">${fotoBtn}<span style="color:#059669;font-size:11.5px;font-weight:700;">✔ Sumar</span>${delBtn}</div>`;
+      let accionHtml = "";
+      if (it.es_nuevo) {
+        accionHtml = `<div class="inv-actions">${fotoBtn}<button type="button" class="btn btn-accent btn-xs" data-res-add="${idx}">➕ Agregar</button>${delBtn}</div>`;
+      } else if (it.aplicado) {
+        const lblR = /\[AGREGADO\]/i.test(it.applied_tag) ? "✅ Agregado" : "✅ Sumado";
+        accionHtml = `<div class="inv-actions">${fotoBtn}<span class="badge badge-ok">${lblR}</span>${delBtn}</div>`;
+      } else {
+        accionHtml = `<div class="inv-actions">${fotoBtn}<span style="color:#059669;font-size:11.5px;font-weight:700;">✔ Sumar</span>${delBtn}</div>`;
+      }
+      const ocultar = it.es_nuevo;
       return `<tr>
         <td><code>${esc(it.codigo)}</code></td>
         <td><b>${esc(it.nombre)}</b>${it.es_nuevo ? ` <span class="badge badge-warn">⚠ No registrado</span>` : ""}</td>
-        <td class="num">${it.es_nuevo ? "" : it.stock_actual}</td>
-        <td class="num ${it.es_nuevo ? "" : "dif-pos"}">${it.es_nuevo ? "" : `<b>+${it.llegaron}</b>`}</td>
-        <td class="num">${it.es_nuevo ? "" : `<b>${it.nuevo_stock}</b>`}</td>
-        <td class="num">${it.es_nuevo ? "" : money(it.costo_entrada)}</td>
+        <td class="num">${ocultar ? "" : it.stock_actual}</td>
+        <td class="num ${ocultar || it.aplicado ? "" : "dif-pos"}">${ocultar ? "" : (it.aplicado ? `${it.llegaron}` : `<b>+${it.llegaron}</b>`)}</td>
+        <td class="num">${ocultar ? "" : `<b>${it.nuevo_stock}</b>`}</td>
+        <td class="num">${ocultar || it.aplicado ? "" : money(it.costo_entrada)}</td>
         <td>${esc(it.usuario)}</td>
         <td>${esc(horaTxt)}</td>
         <td>${accionHtml}</td>
@@ -2390,7 +2474,8 @@ function renderResurtidoAdmin() {
         nombre: nomSug,
         existencia: Number(it.llegaron || 0),
         localizacion: it.localizacion || "",
-        fromResurtido: true
+        fromResurtido: true,
+        colaRowIds: it.row_ids || []
       });
     });
   });
@@ -2398,12 +2483,12 @@ function renderResurtidoAdmin() {
   tbody.querySelectorAll("button[data-res-del]").forEach((btn) => {
     btn.addEventListener("click", () => {
       const it = ev.detalle[Number(btn.dataset.resDel)];
-      if (it) quitarItemResurtidoVivo(sid, it.codigo, it.nombre);
+      if (it) quitarItemResurtidoVivo(sid, it.codigo, it.nombre, false, it.row_ids || []);
     });
   });
 }
 
-async function quitarItemResurtidoVivo(sid, codigo, nombre = "", silencioso = false) {
+async function quitarItemResurtidoVivo(sid, codigo, nombre = "", silencioso = false, rowIds = null) {
   const cod = String(codigo || "").trim();
   if (!sid || !cod) return;
   if (!silencioso) {
@@ -2412,10 +2497,15 @@ async function quitarItemResurtidoVivo(sid, codigo, nombre = "", silencioso = fa
     }
   }
   try {
-    await window.sivenClient.delete(
-      "conteo_activo_sucursales",
-      `sucursal_id=eq.${sid}&modo=eq.RESURTIDO&codigo_barras=ilike.${encodeURIComponent(cod)}`
-    );
+    const ids = Array.isArray(rowIds) ? rowIds.map((x) => Number(x)).filter((x) => x > 0) : [];
+    if (ids.length > 0) {
+      await window.sivenClient.delete("conteo_activo_sucursales", `id=in.(${ids.join(",")})`);
+    } else {
+      await window.sivenClient.delete(
+        "conteo_activo_sucursales",
+        `sucursal_id=eq.${sid}&modo=eq.RESURTIDO&codigo_barras=ilike.${encodeURIComponent(escapeIlikeExact(cod))}`
+      );
+    }
     if (!silencioso) {
       toast(`🗑 "${nombre || cod}" retirado de la recepción.`);
       await fetchResurtidoOnly(false, true);
@@ -2520,7 +2610,7 @@ async function addAdminResurtidoPickToQueue() {
   btn.disabled = true;
   try {
     const prevAdmin = (state.resurtidoRows || []).find(
-      (r) => String(r.codigo_barras || "").trim().toLowerCase() === cod.toLowerCase() && String(r.usuario || "").toUpperCase() === "ADMIN"
+      (r) => String(r.codigo_barras || "").trim().toLowerCase() === cod.toLowerCase() && String(r.usuario || "").toUpperCase() === "ADMIN" && !isColaRowApplied(r)
     );
     const totalAdmin = prevAdmin ? Math.round((Number(prevAdmin.cantidad_contada || 0) + qty) * 1000) / 1000 : qty;
     const ahora = nowISOFull();
@@ -2559,21 +2649,21 @@ async function aplicarResurtidoVivo() {
   const sid = getActiveResurtidoBranchId();
   if (!sid) return;
   const ev = buildResurtidoEvaluado();
-  const registrados = ev.detalle.filter((x) => !x.es_nuevo && Number(x.llegaron || 0) > 0);
+  const registrados = ev.detalle.filter((x) => !x.aplicado && !x.es_nuevo && Number(x.llegaron || 0) > 0);
   if (!ev.detalle.length) return;
   if (!registrados.length) {
-    toast("⚠ Todos los productos en lista son nuevos. Regístralos primero con ➕ Agregar.");
+    toast("⚠ No hay productos registrados pendientes por sumar (los ya sumados o agregados están marcados en verde).");
     return;
   }
 
   const nomSuc = sucursalName(sid);
   const msg =
     `¿FINALIZAR RECEPCIÓN Y SUMAR AL INVENTARIO de "${nomSuc}"?\n\n` +
-    `• Productos registrados a SUMAR: ${registrados.length}\n` +
+    `• Productos registrados pendientes a SUMAR: ${registrados.length}\n` +
     `• Total de piezas nuevas a sumar: +${ev.piezasSumar}\n` +
     `• Costo estimado de entrada: ${money(ev.costoTotal)}\n` +
-    (ev.nuevos > 0 ? `• ⚠ ${ev.nuevos} producto(s) sin registrar no se sumarán hasta que los agregues.\n\n` : "\n") +
-    `Ejemplo: si había 5 piezas y llegaron 20, el inventario quedará en 25.`;
+    (ev.nuevos > 0 ? `• ⚠ ${ev.nuevos} producto(s) sin registrar permanecerán en la tabla listos para que los agregues.\n\n` : "\n") +
+    `No se borrará ningún producto de la tabla: los sumados quedarán marcados como "✅ Sumado" para que no se vuelvan a duplicar.`;
   if (!window.confirm(msg)) return;
 
   const btn = $("btn-res-aplicar");
@@ -2585,15 +2675,15 @@ async function aplicarResurtidoVivo() {
     const resRpc = await window.sivenClient.applyResurtidoAtomic(sid);
 
     if (resRpc && resRpc.ok) {
-      toast(`✅ Resurtido ${resRpc.folio} aplicado: +${resRpc.piezas_sumadas} piezas sumadas en ${resRpc.actualizados} producto(s).`);
+      toast(`✅ Resurtido ${resRpc.folio} aplicado: +${resRpc.piezas_sumadas} piezas sumadas en ${resRpc.actualizados} producto(s) (sin borrar registros).`);
     } else {
       const ahora = nowISOFull();
       let actualizados = 0;
+      const idsSumados = [];
       for (const it of registrados) {
-        const fresh = await safeSelect(
-          "inventario_sucursales",
-          `select=id,existencia&sucursal_id=eq.${sid}&codigo_barras=eq.${encodeURIComponent(it.codigo)}&eliminado=eq.false&limit=1`
-        );
+        const fresh = it.inv_id > 0
+          ? await safeSelect("inventario_sucursales", `select=id,existencia&id=eq.${it.inv_id}&limit=1`)
+          : await safeSelect("inventario_sucursales", `select=id,existencia&sucursal_id=eq.${sid}&codigo_barras=ilike.${encodeURIComponent(escapeIlikeExact(it.codigo))}&eliminado=eq.false&limit=1`);
         if (fresh && fresh[0]) {
           const nuevoStock = Math.round((Number(fresh[0].existencia || 0) + Number(it.llegaron || 0)) * 1000) / 1000;
           await window.sivenClient.update("inventario_sucursales", `id=eq.${fresh[0].id}`, {
@@ -2602,6 +2692,7 @@ async function aplicarResurtidoVivo() {
             ultima_actualizacion: ahora
           });
           actualizados++;
+          idsSumados.push(...(it.pending_row_ids || it.row_ids || []));
         }
       }
       const folio = `RES-MOV-${String(Date.now()).slice(-6)}`;
@@ -2623,8 +2714,9 @@ async function aplicarResurtidoVivo() {
         eliminado: false,
         ultima_actualizacion: ahora
       });
-      await window.sivenClient.delete("conteo_activo_sucursales", `sucursal_id=eq.${sid}&modo=eq.RESURTIDO`);
-      toast(`✅ Resurtido ${folio} aplicado: +${ev.piezasSumar} piezas sumadas en ${actualizados} producto(s).`);
+      // NO BORRAR filas: marcar únicamente los sumados como aplicado = true
+      await marcarFilasColaAplicadas(idsSumados, "[SUMADO]");
+      toast(`✅ Resurtido ${folio} aplicado: +${ev.piezasSumar} piezas sumadas en ${actualizados} producto(s) (sin borrar registros).`);
     }
 
     state.invBajoCache = null;
@@ -2843,7 +2935,7 @@ async function aprobarYAplicarConteo(actualizarInventario = true) {
       for (const it of conDiferencia) {
         await window.sivenClient.update(
           "inventario_sucursales",
-          `sucursal_id=eq.${row.sucursal_id}&codigo_barras=eq.${encodeURIComponent(it.codigo)}`,
+          `sucursal_id=eq.${row.sucursal_id}&codigo_barras=ilike.${encodeURIComponent(escapeIlikeExact(it.codigo))}`,
           {
             existencia: Number(it.contado || 0),
             actualizado_por_admin: true,
@@ -3134,8 +3226,8 @@ async function fetchRebalanceoCloud() {
     const sugerencias = [];
     for (const [cod, arr] of Object.entries(porCodigo)) {
       if (arr.length < 2) continue;
-      const sobrantes = arr.filter((x) => Number(x.existencia || 0) >= Math.max(10, Number(x.stock_minimo || 5) * 3));
-      const faltantes = arr.filter((x) => Number(x.existencia || 0) <= Math.max(1, Number(x.stock_minimo || 5)));
+      const sobrantes = arr.filter((x) => Number(x.existencia || 0) >= Math.max(10, Number(x.stock_minimo || 0) * 3));
+      const faltantes = arr.filter((x) => Number(x.existencia || 0) <= Number(x.stock_minimo || 0));
       if (sobrantes.length && faltantes.length) {
         const orig = sobrantes.sort((a, b) => Number(b.existencia) - Number(a.existencia))[0];
         const dest = faltantes.sort((a, b) => Number(a.existencia) - Number(b.existencia))[0];
@@ -3368,6 +3460,7 @@ function openNewProductModal(prefill = null) {
   const fromResurtido = Boolean(pf.fromResurtido);
   $("ep-mode").value = fromResurtido ? "from_resurtido" : (fromConteo ? "from_conteo" : "create");
   state.resurtidoPendingRemoveCode = fromResurtido ? String(pf.codigo_barras || "").trim() : "";
+  state.pendingMarkColaRowIds = (fromConteo || fromResurtido) && Array.isArray(pf.colaRowIds) ? pf.colaRowIds.slice() : [];
   $("ep-id").value = "";
   $("ep-orig-codigo").value = "";
   $("ep-orig-sucursal").value = "";
@@ -3435,6 +3528,7 @@ function openEditProductModal(id) {
   if (!it) return;
   $("ep-mode").value = "edit";
   state.resurtidoPendingRemoveCode = "";
+  state.pendingMarkColaRowIds = [];
   $("ep-id").value = String(it.id);
   $("ep-orig-codigo").value = String(it.codigo_barras || "").trim();
   $("ep-orig-sucursal").value = String(it.sucursal_id || "");
@@ -3496,6 +3590,7 @@ function openDuplicateProductModal(id) {
   if (!it) return;
   $("ep-mode").value = "duplicate";
   state.resurtidoPendingRemoveCode = "";
+  state.pendingMarkColaRowIds = [];
   $("ep-id").value = "";
   $("ep-orig-codigo").value = "";
   $("ep-orig-sucursal").value = "";
@@ -3681,21 +3776,25 @@ async function saveEditProduct(e) {
     state.invBajoCache = null;
     await Promise.all([fetchInventarioCloud(state.invPage), fetchInventarioKpiSummary()]);
     renderKpisAndRanking();
+    if (mode === "from_conteo") {
+      // Aplica ÚNICAMENTE a productos nuevos agregados desde Conteo: se marcan como Agregado (sin borrar ni sobrescribir al aprobar)
+      if (state.pendingMarkColaRowIds && state.pendingMarkColaRowIds.length) {
+        await marcarFilasColaAplicadas(state.pendingMarkColaRowIds, "[AGREGADO]");
+      }
+      state.pendingMarkColaRowIds = [];
+      toast(`✅ Producto nuevo registrado con ${payloadBase.existencia} en stock (marcado como Agregado en Conteo sin borrarlo).`);
+    }
     if (mode === "from_conteo" || state.activeTab === "conteos") {
       await fetchActiveCountOnly(false);
     }
     if (mode === "from_resurtido") {
-      const codsQuitar = new Set();
-      if (state.resurtidoPendingRemoveCode) codsQuitar.add(state.resurtidoPendingRemoveCode.toLowerCase());
-      if (codigo) codsQuitar.add(codigo.toLowerCase());
-      const codsOrig = [];
-      if (state.resurtidoPendingRemoveCode) codsOrig.push(state.resurtidoPendingRemoveCode);
-      if (codigo && !codsOrig.some((x) => x.toLowerCase() === codigo.toLowerCase())) codsOrig.push(codigo);
-      for (const cDel of codsOrig) {
-        await quitarItemResurtidoVivo(sid, cDel, nombre, true);
+      // Marcar como Agregado en Recepción (sin borrar el registro y sin volverlo a sumar al finalizar)
+      if (state.pendingMarkColaRowIds && state.pendingMarkColaRowIds.length) {
+        await marcarFilasColaAplicadas(state.pendingMarkColaRowIds, "[AGREGADO]");
       }
       state.resurtidoPendingRemoveCode = "";
-      toast(`✅ Producto registrado con ${payloadBase.existencia} en stock y retirado de Recepción (sin duplicar).`);
+      state.pendingMarkColaRowIds = [];
+      toast(`✅ Producto nuevo registrado con ${payloadBase.existencia} en stock (marcado como Agregado sin duplicar).`);
     }
     if (mode === "from_resurtido" || state.activeTab === "resurtido") {
       await fetchResurtidoOnly(false);
@@ -3982,7 +4081,7 @@ async function addAdminManualCodeToConteo(codigo, qty) {
   try {
     const found = await safeSelect(
       "inventario_sucursales",
-      `select=codigo_barras,nombre,localizacion&sucursal_id=eq.${sid}&eliminado=eq.false&or=(codigo_barras.ilike.${encodeURIComponent(cod)},clave_alterna.ilike.${encodeURIComponent(cod)})&limit=1`
+      `select=codigo_barras,nombre,localizacion&sucursal_id=eq.${sid}&eliminado=eq.false&or=(codigo_barras.ilike.${encodeURIComponent(escapeIlikeExact(cod))},clave_alterna.ilike.${encodeURIComponent(escapeIlikeExact(cod))})&limit=1`
     );
     const ref = found && found[0] ? found[0] : null;
     const codFinal = ref ? String(ref.codigo_barras || cod).trim() : cod;
@@ -3990,7 +4089,7 @@ async function addAdminManualCodeToConteo(codigo, qty) {
     const locFinal = ref ? String(ref.localizacion || "").slice(0, 200) : "";
 
     const prevAdmin = (state.conteoVivoRows || []).find(
-      (r) => String(r.codigo_barras || "").trim().toLowerCase() === codFinal.toLowerCase() && String(r.usuario || "").toUpperCase() === "ADMIN"
+      (r) => String(r.codigo_barras || "").trim().toLowerCase() === codFinal.toLowerCase() && String(r.usuario || "").toUpperCase() === "ADMIN" && !isColaRowApplied(r)
     );
     const totalAdmin = prevAdmin ? Math.round((Number(prevAdmin.cantidad_contada || 0) + cant) * 1000) / 1000 : cant;
     const ahora = nowISOFull();

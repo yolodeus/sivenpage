@@ -38,6 +38,7 @@ window.SivenConteoMovil = (function () {
     pendingPhotoB64: "", // Miniatura JPEG comprimida (~25 KB) solo para productos NO registrados
     autoSyncTimer: null,
     autoSyncInFlight: false,
+    autoSyncPromise: null,
     autoSyncQueued: false,
     audioCtx: null,
     initialized: false
@@ -155,21 +156,31 @@ window.SivenConteoMovil = (function () {
       notify("⚠ Termina o cancela el producto escaneado pendiente antes de cambiar de modo.");
       return;
     }
+    const prevMode = st.workMode;
+    // Guardar de inmediato el borrador actual para no perder nada aunque no haya señal
+    saveDraft(prevMode);
+    clearTimeout(st.autoSyncTimer);
+    // Esperar a que termine cualquier envío en curso del modo anterior antes de cambiar
+    if (st.autoSyncPromise) {
+      try {
+        await Promise.race([st.autoSyncPromise, new Promise((r) => setTimeout(r, 4000))]);
+      } catch (_e) {}
+    }
     try {
-      await flushDeltaToCloudSilent();
+      await flushDeltaToCloudSilent(prevMode);
     } catch (_e) {}
-    saveDraft();
+    saveDraft(prevMode);
 
     st.workMode = target;
     st.otherScannedMap = {};
     applyWorkModeVisuals();
-    loadDraft();
+    loadDraft(target);
     renderCountUI();
     refreshOtherScannedMap();
     notify(
       target === "RESURTIDO"
-        ? "🚚 Modo RECIBIR PEDIDO (Resurtido): las cantidades que captures se SUMARÁN al stock actual."
-        : "📋 Modo CONTEO / AUDITORÍA activado."
+        ? "🚚 Cambiado a RECIBIR PEDIDO (tu Conteo quedó guardado y no se pierde al volver)."
+        : "📋 Cambiado a CONTEO / AUDITORÍA (tu lista de Recibir Pedido quedó guardada)."
     );
   }
 
@@ -204,7 +215,7 @@ window.SivenConteoMovil = (function () {
     }
   }
 
-  function saveDraft() {
+  function saveDraft(modeOverride = null) {
     try {
       const lightCounts = {};
       for (const [k, v] of Object.entries(st.counts || {})) {
@@ -213,7 +224,7 @@ window.SivenConteoMovil = (function () {
         lightCounts[k] = rest;
       }
       localStorage.setItem(
-        draftStorageKey(),
+        draftStorageKey(modeOverride),
         JSON.stringify({
           counts: lightCounts,
           deletedCodes: st.deletedCodes,
@@ -225,18 +236,21 @@ window.SivenConteoMovil = (function () {
     } catch (_e) {}
   }
 
-  function loadDraft() {
+  function loadDraft(modeOverride = null) {
     st.counts = {};
     st.deletedCodes = [];
     st.pendingItem = null;
+    if ($("emp-inp-pasillo")) $("emp-inp-pasillo").value = "";
+    if ($("emp-notas")) $("emp-notas").value = "";
+    if ($("emp-sel-depto")) $("emp-sel-depto").value = "Conteo General";
     try {
-      const raw = localStorage.getItem(draftStorageKey());
+      const raw = localStorage.getItem(draftStorageKey(modeOverride));
       if (!raw) return;
       const d = JSON.parse(raw);
       if (d && typeof d.counts === "object") st.counts = d.counts || {};
       if (d && Array.isArray(d.deletedCodes)) st.deletedCodes = d.deletedCodes;
-      if (d && d.pasillo && $("emp-inp-pasillo")) $("emp-inp-pasillo").value = d.pasillo;
-      if (d && d.notas && $("emp-notas")) $("emp-notas").value = d.notas;
+      if (d && typeof d.pasillo === "string" && $("emp-inp-pasillo")) $("emp-inp-pasillo").value = d.pasillo;
+      if (d && typeof d.notas === "string" && $("emp-notas")) $("emp-notas").value = d.notas;
       if (d && d.depto && $("emp-sel-depto")) {
         const optExists = Array.from($("emp-sel-depto").options).some((o) => o.value === d.depto);
         if (optExists) $("emp-sel-depto").value = d.depto;
@@ -680,21 +694,34 @@ window.SivenConteoMovil = (function () {
 
     const btnSave = $("btn-emp-submit-count");
     const syncStripTxt = $("emp-live-sync-txt");
+    const esResMode = st.workMode === "RESURTIDO";
     if (syncStripTxt) {
       if (st.autoSyncInFlight) {
-        syncStripTxt.textContent = "⏳ Enviando escaneo al Administrador en tiempo real...";
+        syncStripTxt.textContent = esResMode
+          ? "⏳ Enviando pedido recibido al Administrador en tiempo real..."
+          : "⏳ Enviando escaneo al Administrador en tiempo real...";
       } else if (pendCount > 0) {
         syncStripTxt.textContent = `⏳ ${pendCount} cambio(s) en cola para envío automático...`;
       } else if (totalSkus > 0) {
-        syncStripTxt.textContent = `🟢 ${totalSkus} producto(s) ya visibles en vivo en la pantalla del Administrador`;
+        syncStripTxt.textContent = esResMode
+          ? `🟢 ${totalSkus} producto(s) en Recepción ya visibles para el Administrador`
+          : `🟢 ${totalSkus} producto(s) ya visibles en vivo en la pantalla del Administrador`;
       } else {
-        syncStripTxt.textContent = "🟢 Envío en vivo activo: cada escaneo aparece al instante al Administrador";
+        syncStripTxt.textContent = esResMode
+          ? "🟢 Recepción en vivo activa: cada producto recibido aparece al instante al Administrador"
+          : "🟢 Envío en vivo activo: cada escaneo aparece al instante al Administrador";
       }
     }
     if (btnSave) {
-      btnSave.textContent = totalSkus > 0
-        ? `✅ Finalizar Conteo (${totalSkus} producto${totalSkus === 1 ? "" : "s"})`
-        : "✅ Finalizar Conteo";
+      if (esResMode) {
+        btnSave.textContent = totalSkus > 0
+          ? `📦 Finalizar Recepción de Pedido (${totalSkus} producto${totalSkus === 1 ? "" : "s"})`
+          : "📦 Finalizar Recepción de Pedido";
+      } else {
+        btnSave.textContent = totalSkus > 0
+          ? `✅ Finalizar Conteo (${totalSkus} producto${totalSkus === 1 ? "" : "s"})`
+          : "✅ Finalizar Conteo";
+      }
       btnSave.className = "btn btn-accent btn-block";
     }
 
@@ -987,13 +1014,15 @@ window.SivenConteoMovil = (function () {
     }, delayMs);
   }
 
-  async function flushDeltaToCloudSilent() {
+  async function flushDeltaToCloudSilent(modeOverride = null) {
     if (st.autoSyncInFlight) {
       st.autoSyncQueued = true;
-      return;
+      return st.autoSyncPromise;
     }
+    const syncMode = String(modeOverride || st.workMode || "CONTEO").toUpperCase() === "RESURTIDO" ? "RESURTIDO" : "CONTEO";
+    const syncDraftKey = draftStorageKey(syncMode);
     const entries = Object.values(st.counts);
-    const itemsDelta = entries.filter((x) => x.dirty || !x.synced);
+    const itemsDelta = entries.filter((x) => x.dirty || !x.synced).map((x) => ({ ...x }));
     const deletedCodes = st.deletedCodes.slice();
     if (!itemsDelta.length && !deletedCodes.length) {
       return;
@@ -1004,45 +1033,74 @@ window.SivenConteoMovil = (function () {
     renderCountUI();
 
     const { zona, notas } = getCurrentZoneAndNotes();
-    // Capturar snapshot de cantidades enviadas para detectar si el empleado edita mientras se envía
     const sentQtyMap = {};
     for (const it of itemsDelta) {
       sentQtyMap[it.codigo] = Number(it.cantidad || 0);
     }
 
-    try {
-      await window.sivenClient.saveActiveCountIncremental(zona, notas, itemsDelta, deletedCodes, st.workMode);
-      for (const it of itemsDelta) {
-        const cur = st.counts[it.codigo];
-        if (cur) {
-          if (it.foto_b64) {
-            cur.tiene_foto = true;
-            cur.foto_b64 = "";
+    const p = (async () => {
+      try {
+        await window.sivenClient.saveActiveCountIncremental(zona, notas, itemsDelta, deletedCodes, syncMode);
+        if (st.workMode === syncMode) {
+          for (const it of itemsDelta) {
+            const cur = st.counts[it.codigo];
+            if (cur) {
+              if (it.foto_b64) {
+                cur.tiene_foto = true;
+                cur.foto_b64 = "";
+              }
+              if (Number(cur.cantidad || 0) === sentQtyMap[it.codigo]) {
+                cur.synced = true;
+                cur.dirty = false;
+              }
+            }
           }
-          if (Number(cur.cantidad || 0) === sentQtyMap[it.codigo]) {
-            cur.synced = true;
-            cur.dirty = false;
-          }
+          st.deletedCodes = st.deletedCodes.filter((c) => !deletedCodes.includes(c));
+          saveDraft(syncMode);
+        } else {
+          // El empleado cambió de modo mientras subía: actualizar su borrador guardado sin tocar el modo actual
+          try {
+            const raw = localStorage.getItem(syncDraftKey);
+            if (raw) {
+              const d = JSON.parse(raw);
+              if (d && d.counts) {
+                for (const it of itemsDelta) {
+                  const cur = d.counts[it.codigo];
+                  if (cur && Number(cur.cantidad || 0) === sentQtyMap[it.codigo]) {
+                    cur.synced = true;
+                    cur.dirty = false;
+                    if (it.foto_b64) cur.tiene_foto = true;
+                  }
+                }
+              }
+              if (d && Array.isArray(d.deletedCodes)) {
+                d.deletedCodes = d.deletedCodes.filter((c) => !deletedCodes.includes(c));
+              }
+              localStorage.setItem(syncDraftKey, JSON.stringify(d));
+            }
+          } catch (_eDraft) {}
+        }
+      } catch (err) {
+        const m = String((err && err.message) || "");
+        if (/inv[aá]lid|incorrect|desactivad/i.test(m) && typeof window.sivenForceEmpRelogin === "function") {
+          window.sivenForceEmpRelogin("Tu usuario o contraseña cambiaron en SIVEN. Tu conteo local sigue guardado: inicia sesión de nuevo para continuar.");
+        } else {
+          const strip = $("emp-live-sync-txt");
+          if (strip) strip.textContent = "⚠ Sin señal: los cambios quedan en cola y se enviarán al reconectar";
+        }
+      } finally {
+        st.autoSyncInFlight = false;
+        st.autoSyncPromise = null;
+        renderCountUI();
+        if (st.autoSyncQueued) {
+          st.autoSyncQueued = false;
+          scheduleInstantCloudSync(250);
         }
       }
-      st.deletedCodes = st.deletedCodes.filter((c) => !deletedCodes.includes(c));
-      saveDraft();
-    } catch (err) {
-      const m = String((err && err.message) || "");
-      if (/inv[aá]lid|incorrect|desactivad/i.test(m) && typeof window.sivenForceEmpRelogin === "function") {
-        window.sivenForceEmpRelogin("Tu usuario o contraseña cambiaron en SIVEN. Tu conteo local sigue guardado: inicia sesión de nuevo para continuar.");
-      } else {
-        const strip = $("emp-live-sync-txt");
-        if (strip) strip.textContent = "⚠ Sin señal: los cambios quedan en cola y se enviarán al reconectar";
-      }
-    } finally {
-      st.autoSyncInFlight = false;
-      renderCountUI();
-      if (st.autoSyncQueued) {
-        st.autoSyncQueued = false;
-        scheduleInstantCloudSync(250);
-      }
-    }
+    })();
+
+    st.autoSyncPromise = p;
+    return p;
   }
 
   async function saveCountToBranchTable() {

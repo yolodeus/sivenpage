@@ -1039,7 +1039,7 @@ async function refreshAllData() {
     if (extraPromises.length) await Promise.all(extraPromises);
 
     renderEverything();
-    fetchActiveCountOnly(false);
+    await fetchActiveCountOnly(false);
     statusEl.textContent = `🟢 En línea · Actualizado ${new Date().toLocaleTimeString("es-MX")} · ${state.sucursales.length} sucursal(es)`;
   } catch (err) {
     statusEl.textContent = `⚠ Error: ${err.message}`;
@@ -1743,13 +1743,25 @@ async function fetchActiveCountOnly(showToastMsg = false, silentStatus = false) 
       const codigosUnicos = Array.from(new Set(rows.map((r) => String(r.codigo_barras || "").trim()).filter(Boolean)));
       // Consultar en bloques pequeños de 60 códigos para tener el stock exacto al segundo
       for (let i = 0; i < codigosUnicos.length; i += 60) {
-        const chunk = codigosUnicos.slice(i, i + 60).map((c) => `"${c.split('"').join('')}"`).join(",");
+        const sliceCods = codigosUnicos.slice(i, i + 60);
+        const chunk = sliceCods.map((c) => `"${c.split('"').join('')}"`).join(",");
         const fresh = await safeSelect(
           "inventario_sucursales",
           `select=id,codigo_barras,nombre,localizacion,existencia,precio_compra,precio_venta&sucursal_id=eq.${sid}&eliminado=eq.false&codigo_barras=in.(${encodeURIComponent(chunk)})`
         );
         for (const f of fresh) {
           invMap[String(f.codigo_barras || "").trim().toLowerCase()] = f;
+        }
+        const faltantesCi = sliceCods.filter((c) => !invMap[c.toLowerCase()] && /[a-zA-Z]/.test(c));
+        for (let j = 0; j < faltantesCi.length; j += 15) {
+          const orCi = faltantesCi.slice(j, j + 15).map((c) => `codigo_barras.ilike.${encodeURIComponent(escapeIlikeExact(c))}`).join(",");
+          const freshCi = await safeSelect(
+            "inventario_sucursales",
+            `select=id,codigo_barras,nombre,localizacion,existencia,precio_compra,precio_venta&sucursal_id=eq.${sid}&eliminado=eq.false&or=(${orCi})`
+          );
+          for (const f of freshCi) {
+            invMap[String(f.codigo_barras || "").trim().toLowerCase()] = f;
+          }
         }
       }
     }
@@ -1910,6 +1922,34 @@ function buildConteoVivoEvaluado() {
   }
 
   return { detalle, faltantes, sobrantes, cuadrados, difCostoTot, difVentaTot, piezasTot };
+}
+
+async function openConteoFotoModal(rowId, nombre, codigo, usuario) {
+  if (!rowId) return;
+  $("cf-title").textContent = `📷 ${nombre || codigo}`;
+  $("cf-meta").textContent = `Código: ${codigo} · Capturada por: ${usuario || "Empleado"}`;
+  $("cf-img").classList.add("hidden");
+  $("cf-loading").classList.remove("hidden");
+  $("cf-loading").textContent = "⏳ Descargando foto ligera...";
+  $("modal-conteo-foto").classList.remove("hidden");
+
+  try {
+    let b64 = state.conteoFotoCache[rowId];
+    if (!b64) {
+      const res = await safeSelect("conteo_activo_sucursales", `select=foto_b64&id=eq.${Number(rowId)}&limit=1`);
+      b64 = res && res[0] && res[0].foto_b64 ? String(res[0].foto_b64) : "";
+      if (b64) state.conteoFotoCache[rowId] = b64;
+    }
+    if (!b64) {
+      $("cf-loading").textContent = "⚠ No se encontró la foto (es posible que el conteo ya haya sido cerrado).";
+      return;
+    }
+    $("cf-img").src = b64;
+    $("cf-loading").classList.add("hidden");
+    $("cf-img").classList.remove("hidden");
+  } catch (err) {
+    $("cf-loading").textContent = `⚠ Error al cargar foto: ${err.message}`;
+  }
 }
 
 function renderConteoVivoAdmin() {
@@ -2131,8 +2171,7 @@ async function aprobarConteoVivo(actualizarInventario = true) {
     toast(`⚠ Error al aprobar: ${err.message}`);
   } finally {
     targetBtn.textContent = prevTxt;
-    btnAct.disabled = false;
-    btnSin.disabled = false;
+    renderConteoVivoAdmin();
   }
 }
 
@@ -2256,13 +2295,25 @@ async function fetchResurtidoOnly(showToastMsg = false, silentStatus = false) {
     if (rows.length > 0) {
       const cods = Array.from(new Set(rows.map((r) => String(r.codigo_barras || "").trim()).filter(Boolean)));
       for (let i = 0; i < cods.length; i += 60) {
-        const chunk = cods.slice(i, i + 60).map((c) => `"${c.split('"').join('')}"`).join(",");
+        const sliceCods = cods.slice(i, i + 60);
+        const chunk = sliceCods.map((c) => `"${c.split('"').join('')}"`).join(",");
         const fresh = await safeSelect(
           "inventario_sucursales",
           `select=id,codigo_barras,nombre,localizacion,existencia,precio_compra,precio_venta&sucursal_id=eq.${sid}&eliminado=eq.false&codigo_barras=in.(${encodeURIComponent(chunk)})`
         );
         for (const f of fresh) {
           invMap[String(f.codigo_barras || "").trim().toLowerCase()] = f;
+        }
+        const faltantesCi = sliceCods.filter((c) => !invMap[c.toLowerCase()] && /[a-zA-Z]/.test(c));
+        for (let j = 0; j < faltantesCi.length; j += 15) {
+          const orCi = faltantesCi.slice(j, j + 15).map((c) => `codigo_barras.ilike.${encodeURIComponent(escapeIlikeExact(c))}`).join(",");
+          const freshCi = await safeSelect(
+            "inventario_sucursales",
+            `select=id,codigo_barras,nombre,localizacion,existencia,precio_compra,precio_venta&sucursal_id=eq.${sid}&eliminado=eq.false&or=(${orCi})`
+          );
+          for (const f of freshCi) {
+            invMap[String(f.codigo_barras || "").trim().toLowerCase()] = f;
+          }
         }
       }
     }
@@ -2352,12 +2403,13 @@ function buildResurtidoEvaluado() {
     const esNuevo = !ref && !g.allApplied;
     const llegaron = g.allApplied ? g.llegaronTotal : g.llegaronPendiente;
     const stockActual = ref ? Math.round(Number(ref.existencia || 0) * 1000) / 1000 : 0;
-    const nuevoStock = (ref && !g.allApplied) ? Math.round((stockActual + llegaron) * 1000) / 1000 : stockActual;
+    const nuevoStock = !g.allApplied ? Math.round((stockActual + llegaron) * 1000) / 1000 : stockActual;
     const cu = ref ? Number(ref.precio_compra || 0) : 0;
     const costoEntrada = (ref && !g.allApplied) ? Math.round(llegaron * cu * 100) / 100 : 0;
 
     if (esNuevo) {
       nuevos++;
+      piezasSumar = Math.round((piezasSumar + llegaron) * 1000) / 1000;
     } else if (!g.allApplied) {
       piezasSumar = Math.round((piezasSumar + llegaron) * 1000) / 1000;
       costoTotal = Math.round((costoTotal + costoEntrada) * 100) / 100;
@@ -2393,7 +2445,7 @@ function renderResurtidoAdmin() {
   if (!tbody) return;
   const ev = buildResurtidoEvaluado();
 
-  const pendientesSumar = ev.detalle.filter((x) => !x.aplicado && !x.es_nuevo && Number(x.llegaron || 0) > 0);
+  const pendientesAplicar = ev.detalle.filter((x) => !x.aplicado && Number(x.llegaron || 0) > 0);
   $("kr-skus").textContent = String(ev.detalle.length);
   $("kr-piezas").textContent = `+${ev.piezasSumar}`;
   $("kr-nuevos").textContent = String(ev.nuevos);
@@ -2405,7 +2457,7 @@ function renderResurtidoAdmin() {
   }
 
   const hasRows = ev.detalle.length > 0;
-  $("btn-res-aplicar").disabled = pendientesSumar.length === 0;
+  $("btn-res-aplicar").disabled = pendientesAplicar.length === 0;
   $("btn-res-vaciar").disabled = !hasRows;
 
   if (!hasRows) {
@@ -2441,14 +2493,13 @@ function renderResurtidoAdmin() {
       } else {
         accionHtml = `<div class="inv-actions">${fotoBtn}<span style="color:#059669;font-size:11.5px;font-weight:700;">✔ Sumar</span>${delBtn}</div>`;
       }
-      const ocultar = it.es_nuevo;
       return `<tr>
         <td><code>${esc(it.codigo)}</code></td>
-        <td><b>${esc(it.nombre)}</b>${it.es_nuevo ? ` <span class="badge badge-warn">⚠ No registrado</span>` : ""}</td>
-        <td class="num">${ocultar ? "" : it.stock_actual}</td>
-        <td class="num ${ocultar || it.aplicado ? "" : "dif-pos"}">${ocultar ? "" : (it.aplicado ? `${it.llegaron}` : `<b>+${it.llegaron}</b>`)}</td>
-        <td class="num">${ocultar ? "" : `<b>${it.nuevo_stock}</b>`}</td>
-        <td class="num">${ocultar || it.aplicado ? "" : money(it.costo_entrada)}</td>
+        <td><b>${esc(it.nombre)}</b>${it.es_nuevo ? ` <span class="badge badge-warn">✨ Nuevo (precio $0)</span>` : ""}</td>
+        <td class="num">${it.stock_actual}</td>
+        <td class="num ${it.aplicado ? "" : "dif-pos"}">${it.aplicado ? `${it.llegaron}` : `<b>+${it.llegaron}</b>`}</td>
+        <td class="num"><b>${it.nuevo_stock}</b></td>
+        <td class="num">${it.es_nuevo || it.aplicado ? "—" : money(it.costo_entrada)}</td>
         <td>${esc(it.usuario)}</td>
         <td>${esc(horaTxt)}</td>
         <td>${accionHtml}</td>
@@ -2614,22 +2665,37 @@ async function addAdminResurtidoPickToQueue() {
     );
     const totalAdmin = prevAdmin ? Math.round((Number(prevAdmin.cantidad_contada || 0) + qty) * 1000) / 1000 : qty;
     const ahora = nowISOFull();
-    await window.sivenClient.request("conteo_activo_sucursales?on_conflict=sucursal_id,codigo_barras,usuario,modo", {
-      method: "POST",
-      headers: { Prefer: "resolution=merge-duplicates,return=minimal" },
-      body: [{
-        sucursal_id: sid,
-        codigo_barras: cod,
-        nombre: String(prod.nombre || cod).slice(0, 220),
-        localizacion: String(prod.localizacion || "").slice(0, 200),
-        zona: "Recepción de Pedido",
-        cantidad_contada: totalAdmin,
-        usuario: "ADMIN",
-        modo: "RESURTIDO",
-        notas: "",
-        ultima_actualizacion: ahora
-      }]
-    });
+    const bodyRes = {
+      sucursal_id: sid,
+      codigo_barras: cod,
+      nombre: String(prod.nombre || cod).slice(0, 220),
+      localizacion: String(prod.localizacion || "").slice(0, 200),
+      zona: "Recepción de Pedido",
+      cantidad_contada: totalAdmin,
+      usuario: "ADMIN",
+      modo: "RESURTIDO",
+      aplicado: false,
+      notas: "",
+      ultima_actualizacion: ahora
+    };
+    try {
+      await window.sivenClient.request("conteo_activo_sucursales?on_conflict=sucursal_id,codigo_barras,usuario,modo", {
+        method: "POST",
+        headers: { Prefer: "resolution=merge-duplicates,return=minimal" },
+        body: [bodyRes]
+      });
+    } catch (eResApl) {
+      if (/aplicado|42703/i.test(String((eResApl && eResApl.message) || ""))) {
+        const { aplicado: _om, ...bodySinApl } = bodyRes;
+        await window.sivenClient.request("conteo_activo_sucursales?on_conflict=sucursal_id,codigo_barras,usuario,modo", {
+          method: "POST",
+          headers: { Prefer: "resolution=merge-duplicates,return=minimal" },
+          body: [bodySinApl]
+        });
+      } else {
+        throw eResApl;
+      }
+    }
     hideAdminResurtidoPick();
     toast(`✅ +${qty} ${prod.nombre} agregado a la recepción.`);
     await fetchResurtidoOnly(false, true);
@@ -2645,41 +2711,173 @@ async function addAdminResurtidoPickToQueue() {
   }
 }
 
+function limpiarNombreResurtidoNuevo(nombreRaw, codigo) {
+  const cod = String(codigo || "").trim();
+  const raw = String(nombreRaw || "").trim();
+  const sinPref = raw.replace(/^(\[sin registrar\]|no registrado)\s*[-:]?\s*/i, "").trim();
+  return (sinPref || cod).slice(0, 200);
+}
+
+async function crearOReactivarProductoDesdeResurtido(sid, it, ahora) {
+  const cod = String(it.codigo || "").trim();
+  const cant = Math.round(Number(it.llegaron || 0) * 1000) / 1000;
+  const nomLimpio = limpiarNombreResurtidoNuevo(it.nombre, cod);
+  const loc = String(it.localizacion || "").trim().slice(0, 200);
+
+  const existing = await safeSelect(
+    "inventario_sucursales",
+    `select=id,existencia,eliminado,nombre&sucursal_id=eq.${sid}&codigo_barras=ilike.${encodeURIComponent(escapeIlikeExact(cod))}&limit=1`
+  );
+  const match = Array.isArray(existing) && existing.length ? existing[0] : null;
+
+  if (match && !match.eliminado) {
+    const nuevoStock = Math.round((Number(match.existencia || 0) + cant) * 1000) / 1000;
+    await window.sivenClient.update("inventario_sucursales", `id=eq.${match.id}`, {
+      existencia: nuevoStock,
+      actualizado_por_admin: true,
+      ultima_actualizacion: ahora
+    });
+    return { modo: "sumado", nuevoStock };
+  }
+
+  if (match && match.eliminado) {
+    await window.sivenClient.update("inventario_sucursales", `id=eq.${match.id}`, {
+      nombre: nomLimpio,
+      localizacion: loc,
+      existencia: cant,
+      precio_compra: 0,
+      precio_compra_neto: false,
+      precio_compra_promedio: 0,
+      precio_venta: 0,
+      aplica_iva: false,
+      tasa_iva: 0,
+      stock_minimo: 0,
+      stock_maximo: 0,
+      actualizado_por_admin: true,
+      eliminado: false,
+      ultima_actualizacion: ahora
+    });
+    return { modo: "creado", nuevoStock: cant };
+  }
+
+  await window.sivenClient.insert("inventario_sucursales", {
+    sucursal_id: sid,
+    codigo_barras: cod,
+    clave_alterna: "",
+    nombre: nomLimpio,
+    es_servicio: false,
+    es_granel: false,
+    requiere_receta: false,
+    categoria: "SIN DEFINIR",
+    departamento: "SIN DEFINIR",
+    unidad_compra: "PZA",
+    unidad_venta: "PZA",
+    factor: 1,
+    aplica_iva: false,
+    tasa_iva: 0,
+    precio_compra: 0,
+    precio_compra_neto: false,
+    precio_compra_promedio: 0,
+    precio_venta: 0,
+    precio_venta_2: 0,
+    precio_venta_3: 0,
+    precio_venta_4: 0,
+    utilidad_1: 0,
+    utilidad_2: 0,
+    utilidad_3: 0,
+    utilidad_4: 0,
+    mayoreo_1: 0,
+    mayoreo_2: 0,
+    mayoreo_3: 0,
+    mayoreo_4: 0,
+    existencia: cant,
+    stock_minimo: 0,
+    stock_maximo: 0,
+    localizacion: loc,
+    clave_sat: "",
+    datos_extendidos: "{}",
+    actualizado_por_admin: true,
+    eliminado: false,
+    ultima_actualizacion: ahora
+  });
+  return { modo: "creado", nuevoStock: cant };
+}
+
 async function aplicarResurtidoVivo() {
   const sid = getActiveResurtidoBranchId();
   if (!sid) return;
   const ev = buildResurtidoEvaluado();
-  const registrados = ev.detalle.filter((x) => !x.aplicado && !x.es_nuevo && Number(x.llegaron || 0) > 0);
+  const pendientes = ev.detalle.filter((x) => !x.aplicado && Number(x.llegaron || 0) > 0);
   if (!ev.detalle.length) return;
-  if (!registrados.length) {
-    toast("⚠ No hay productos registrados pendientes por sumar (los ya sumados o agregados están marcados en verde).");
+  if (!pendientes.length) {
+    toast("⚠ No hay productos pendientes por aplicar (todos ya están marcados en verde).");
     return;
   }
 
+  const registrados = pendientes.filter((x) => !x.es_nuevo);
+  const nuevosPend = pendientes.filter((x) => x.es_nuevo);
+  const piezasTotales = Math.round(pendientes.reduce((acc, x) => acc + Number(x.llegaron || 0), 0) * 1000) / 1000;
+
   const nomSuc = sucursalName(sid);
+  const lineasDetalle = [];
+  if (registrados.length > 0) {
+    lineasDetalle.push(`• Productos existentes a SUMAR al stock actual: ${registrados.length}`);
+  }
+  if (nuevosPend.length > 0) {
+    lineasDetalle.push(`• Productos nuevos a CREAR en Inventario (precio $0 para editar después): ${nuevosPend.length}`);
+  }
+  lineasDetalle.push(`• Total de piezas a ingresar: +${piezasTotales}`);
+  if (ev.costoTotal > 0) {
+    lineasDetalle.push(`• Costo estimado de entrada: ${money(ev.costoTotal)}`);
+  }
+
   const msg =
     `¿FINALIZAR RECEPCIÓN Y SUMAR AL INVENTARIO de "${nomSuc}"?\n\n` +
-    `• Productos registrados pendientes a SUMAR: ${registrados.length}\n` +
-    `• Total de piezas nuevas a sumar: +${ev.piezasSumar}\n` +
-    `• Costo estimado de entrada: ${money(ev.costoTotal)}\n` +
-    (ev.nuevos > 0 ? `• ⚠ ${ev.nuevos} producto(s) sin registrar permanecerán en la tabla listos para que los agregues.\n\n` : "\n") +
-    `No se borrará ningún producto de la tabla: los sumados quedarán marcados como "✅ Sumado" para que no se vuelvan a duplicar.`;
+    `${lineasDetalle.join("\n")}\n\n` +
+    `Los productos nuevos se darán de alta al instante con su descripción y cantidad para que luego solo edites sus precios en Inventario.\n` +
+    `No se borrará ningún producto de esta tabla (quedarán marcados en verde sin duplicarse).`;
   if (!window.confirm(msg)) return;
 
   const btn = $("btn-res-aplicar");
   const prevTxt = btn.textContent;
   btn.disabled = true;
-  btn.textContent = "⏳ Sumando al inventario...";
+  btn.textContent = "⏳ Aplicando al inventario...";
 
   try {
-    const resRpc = await window.sivenClient.applyResurtidoAtomic(sid);
+    const ahora = nowISOFull();
+    let resRpc = null;
+    try {
+      resRpc = await window.sivenClient.applyResurtidoAtomic(sid);
+    } catch (_eRpc) {
+      resRpc = null;
+    }
 
-    if (resRpc && resRpc.ok) {
-      toast(`✅ Resurtido ${resRpc.folio} aplicado: +${resRpc.piezas_sumadas} piezas sumadas en ${resRpc.actualizados} producto(s) (sin borrar registros).`);
+    if (resRpc && resRpc.ok && typeof resRpc.creados === "number") {
+      // RPC v2.20.9+ atómico procesó existentes + nuevos de una sola vez
+      const nAct = Number(resRpc.actualizados || 0);
+      const nCre = Number(resRpc.creados || 0);
+      toast(`✅ Resurtido ${resRpc.folio}: ${nAct} sumado(s), ${nCre} nuevo(s) creado(s) (+${resRpc.piezas_sumadas} pzas).`);
+    } else if (resRpc && resRpc.ok) {
+      // RPC anterior solo procesó existentes -> crear los nuevos directamente desde la PWA
+      let creados = 0;
+      const idsCreados = [];
+      for (const it of nuevosPend) {
+        await crearOReactivarProductoDesdeResurtido(sid, it, ahora);
+        creados++;
+        idsCreados.push(...(it.pending_row_ids || it.row_ids || []));
+      }
+      if (idsCreados.length) {
+        await marcarFilasColaAplicadas(idsCreados, "[AGREGADO]");
+      }
+      toast(`✅ Resurtido ${resRpc.folio}: ${Number(resRpc.actualizados || 0)} sumado(s) y ${creados} nuevo(s) creado(s) en Inventario.`);
     } else {
-      const ahora = nowISOFull();
+      // Respaldo directo (o todos los productos son nuevos con RPC antiguo)
       let actualizados = 0;
+      let creados = 0;
       const idsSumados = [];
+      const idsCreados = [];
+      const detalleReg = [];
+
       for (const it of registrados) {
         const fresh = it.inv_id > 0
           ? await safeSelect("inventario_sucursales", `select=id,existencia&id=eq.${it.inv_id}&limit=1`)
@@ -2693,8 +2891,28 @@ async function aplicarResurtidoVivo() {
           });
           actualizados++;
           idsSumados.push(...(it.pending_row_ids || it.row_ids || []));
+          detalleReg.push({ ...it, stock_nuevo: nuevoStock, accion: "SUMADO" });
         }
       }
+
+      for (const it of nuevosPend) {
+        const rN = await crearOReactivarProductoDesdeResurtido(sid, it, ahora);
+        if (rN.modo === "sumado") {
+          actualizados++;
+          idsSumados.push(...(it.pending_row_ids || it.row_ids || []));
+          detalleReg.push({ ...it, stock_nuevo: rN.nuevoStock, accion: "SUMADO" });
+        } else {
+          creados++;
+          idsCreados.push(...(it.pending_row_ids || it.row_ids || []));
+          detalleReg.push({
+            ...it,
+            nombre: limpiarNombreResurtidoNuevo(it.nombre, it.codigo),
+            stock_nuevo: rN.nuevoStock,
+            accion: "CREADO"
+          });
+        }
+      }
+
       const folio = `RES-MOV-${String(Date.now()).slice(-6)}`;
       await window.sivenClient.insert("giros_datos_nube", {
         sucursal_id: sid,
@@ -2707,16 +2925,19 @@ async function aplicarResurtidoVivo() {
           origen: "RESURTIDO_PWA",
           estado: "APLICADO",
           actualizados,
-          total_piezas_sumadas: ev.piezasSumar,
+          creados,
+          total_piezas_sumadas: piezasTotales,
           costo_total: ev.costoTotal,
-          detalle: registrados
+          detalle: detalleReg
         }),
         eliminado: false,
         ultima_actualizacion: ahora
       });
-      // NO BORRAR filas: marcar únicamente los sumados como aplicado = true
-      await marcarFilasColaAplicadas(idsSumados, "[SUMADO]");
-      toast(`✅ Resurtido ${folio} aplicado: +${ev.piezasSumar} piezas sumadas en ${actualizados} producto(s) (sin borrar registros).`);
+
+      if (idsSumados.length) await marcarFilasColaAplicadas(idsSumados, "[SUMADO]");
+      if (idsCreados.length) await marcarFilasColaAplicadas(idsCreados, "[AGREGADO]");
+
+      toast(`✅ Resurtido ${folio}: ${actualizados} sumado(s), ${creados} nuevo(s) creado(s) (+${piezasTotales} pzas). Ya puedes editar precios en Inventario.`);
     }
 
     state.invBajoCache = null;
@@ -2725,8 +2946,8 @@ async function aplicarResurtidoVivo() {
   } catch (err) {
     toast(`⚠ Error al aplicar resurtido: ${err.message}`);
   } finally {
-    btn.disabled = false;
     btn.textContent = prevTxt;
+    renderResurtidoAdmin();
   }
 }
 
@@ -3711,7 +3932,7 @@ async function saveEditProduct(e) {
     if (esAltaONuevoCodigo) {
       const existentes = await window.sivenClient.select(
         "inventario_sucursales",
-        `select=id,codigo_barras,nombre,precio_venta,existencia,eliminado&sucursal_id=eq.${sid}&codigo_barras=eq.${encodeURIComponent(codigo)}&limit=1`
+        `select=id,codigo_barras,nombre,precio_venta,existencia,eliminado&sucursal_id=eq.${sid}&codigo_barras=ilike.${encodeURIComponent(escapeIlikeExact(codigo))}&limit=1`
       );
       const match = Array.isArray(existentes) && existentes.length ? existentes[0] : null;
 
@@ -4094,40 +4315,42 @@ async function addAdminManualCodeToConteo(codigo, qty) {
     const totalAdmin = prevAdmin ? Math.round((Number(prevAdmin.cantidad_contada || 0) + cant) * 1000) / 1000 : cant;
     const ahora = nowISOFull();
 
+    const bodyMan = {
+      sucursal_id: sid,
+      codigo_barras: codFinal,
+      nombre: nomFinal,
+      localizacion: locFinal,
+      zona: "Ingreso Manual",
+      cantidad_contada: totalAdmin,
+      usuario: "ADMIN",
+      modo: "CONTEO",
+      aplicado: false,
+      notas: "",
+      ultima_actualizacion: ahora
+    };
     try {
       await window.sivenClient.request("conteo_activo_sucursales?on_conflict=sucursal_id,codigo_barras,usuario,modo", {
         method: "POST",
         headers: { Prefer: "resolution=merge-duplicates,return=minimal" },
-        body: [{
-          sucursal_id: sid,
-          codigo_barras: codFinal,
-          nombre: nomFinal,
-          localizacion: locFinal,
-          zona: "Ingreso Manual",
-          cantidad_contada: totalAdmin,
-          usuario: "ADMIN",
-          modo: "CONTEO",
-          notas: "",
-          ultima_actualizacion: ahora
-        }]
+        body: [bodyMan]
       });
     } catch (eIns) {
-      if (/modo|42703|42P10|conflict/i.test(String((eIns && eIns.message) || ""))) {
-        await window.sivenClient.request("conteo_activo_sucursales?on_conflict=sucursal_id,codigo_barras,usuario", {
-          method: "POST",
-          headers: { Prefer: "resolution=merge-duplicates,return=minimal" },
-          body: [{
-            sucursal_id: sid,
-            codigo_barras: codFinal,
-            nombre: nomFinal,
-            localizacion: locFinal,
-            zona: "Ingreso Manual",
-            cantidad_contada: totalAdmin,
-            usuario: "ADMIN",
-            notas: "",
-            ultima_actualizacion: ahora
-          }]
-        });
+      if (/aplicado|modo|42703|42P10|conflict/i.test(String((eIns && eIns.message) || ""))) {
+        const { aplicado: _om1, ...bodySinApl } = bodyMan;
+        try {
+          await window.sivenClient.request("conteo_activo_sucursales?on_conflict=sucursal_id,codigo_barras,usuario,modo", {
+            method: "POST",
+            headers: { Prefer: "resolution=merge-duplicates,return=minimal" },
+            body: [bodySinApl]
+          });
+        } catch (eIns2) {
+          const { modo: _om2, ...bodyBase } = bodySinApl;
+          await window.sivenClient.request("conteo_activo_sucursales?on_conflict=sucursal_id,codigo_barras,usuario", {
+            method: "POST",
+            headers: { Prefer: "resolution=merge-duplicates,return=minimal" },
+            body: [bodyBase]
+          });
+        }
       } else {
         throw eIns;
       }

@@ -1654,3 +1654,13 @@ input[type="number"] {
   text-align: center;
   font-size: 15px !important;
 }
+
+/* ==================== ESTADO VISUAL DESHABILITADO EN BOTONES (v1.26) ==================== */
+.btn:disabled,
+button:disabled {
+  opacity: 0.45 !important;
+  filter: grayscale(65%);
+  cursor: not-allowed !important;
+  pointer-events: none;
+  transform: none !important;
+}

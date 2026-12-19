@@ -599,6 +599,7 @@ class SivenSupabaseClient {
             cantidad_contada: Math.round(Number(it.cantidad || 0) * 1000) / 1000,
             usuario: empUsrUpper,
             modo: modoNorm,
+            aplicado: false,
             notas: String(notas || "").slice(0, 400),
             ultima_actualizacion: ahora
           };
@@ -727,8 +728,8 @@ class SivenSupabaseClient {
     });
     if (res.ok) {
       const data = await res.json();
-      if (data && data.ok) return data;
-      throw new Error((data && data.mensaje) || "No se pudo aplicar el resurtido.");
+      if (data && typeof data === "object") return data;
+      return null;
     }
     const errJ = await res.json().catch(() => ({}));
     if (res.status === 404 || errJ.code === "PGRST202") {

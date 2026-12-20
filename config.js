@@ -646,6 +646,25 @@ class SivenSupabaseClient {
       }
     }
 
+    if ((!itemsDelta || itemsDelta.length === 0) && /\[FINALIZADO\]/i.test(String(notas || ""))) {
+      try {
+        const ult = await this.request(
+          `conteo_activo_sucursales?select=id,notas&sucursal_id=eq.${emp.sucursal_id}&usuario=eq.${encodeURIComponent(empUsrUpper)}&modo=eq.${modoNorm}&order=ultima_actualizacion.desc&limit=1`,
+          { method: "GET", forceAnon: true }
+        );
+        if (Array.isArray(ult) && ult[0] && ult[0].id) {
+          const prevN = String(ult[0].notas || "").trim();
+          const newN = /\[FINALIZADO\]/i.test(prevN) ? prevN : `${prevN} [FINALIZADO]`.trim().slice(0, 400);
+          await this.request(`conteo_activo_sucursales?id=eq.${ult[0].id}`, {
+            method: "PATCH",
+            forceAnon: true,
+            headers: { Prefer: "return=minimal" },
+            body: { notas: newN }
+          });
+        }
+      } catch (_eFin) {}
+    }
+
     return {
       ok: true,
       guardados: (itemsDelta || []).length,

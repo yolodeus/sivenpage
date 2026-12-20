@@ -1138,9 +1138,8 @@ window.SivenConteoMovil = (function () {
       const { zona, notas } = getCurrentZoneAndNotes("[FINALIZADO]");
       const itemsToSend = entries.filter((x) => x.dirty || !x.synced);
       const deletedCodes = st.deletedCodes.slice();
-      // Si todo ya estaba sincronizado pero hay observaciones/cierre, actualizar al menos el último renglón con [FINALIZADO]
-      const payloadItems = itemsToSend.length ? itemsToSend : (entries.length ? [entries[0]] : []);
-      await window.sivenClient.saveActiveCountIncremental(zona, notas, payloadItems, deletedCodes, st.workMode);
+      // Enviar cambios pendientes + marca segura [FINALIZADO] (si ya todo estaba sincronizado, manda lista vacía para sellar [FINALIZADO] sin reactivar filas ya aprobadas/sumadas)
+      await window.sivenClient.saveActiveCountIncremental(zona, notas, itemsToSend, deletedCodes, st.workMode);
 
       await stopCameraScanner();
       clearDraft(false);

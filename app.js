@@ -3051,23 +3051,64 @@ async function openConteoDetailModal(rowId) {
 
   const det = Array.isArray(d.detalle) ? d.detalle : [];
   const tbodyCd = $("tbody-cd-det");
+  const sidDet = Number(row.sucursal_id);
   const invSetSuc = new Set();
+  for (const itMem of state.inventario || []) {
+    if (Number(itMem.sucursal_id) === sidDet) {
+      if (itMem.codigo_barras) invSetSuc.add(String(itMem.codigo_barras).trim().toLowerCase());
+      if (itMem.clave_alterna) invSetSuc.add(String(itMem.clave_alterna).trim().toLowerCase());
+    }
+  }
   const codsNoReg = Array.from(
     new Set(
       det
         .filter((x) => x.estatus === "NO_EN_CATALOGO" && x.codigo)
         .map((x) => String(x.codigo).trim())
     )
-  );
+  ).filter((c) => !invSetSuc.has(c.toLowerCase()));
+
   if (codsNoReg.length > 0) {
     try {
-      const chunk = codsNoReg.slice(0, 50).map((c) => `"${c.split('"').join('')}"`).join(",");
-      const found = await safeSelect(
-        "inventario_sucursales",
-        `select=codigo_barras&sucursal_id=eq.${Number(row.sucursal_id)}&eliminado=eq.false&codigo_barras=in.(${encodeURIComponent(chunk)})`
-      );
-      for (const f of found) {
-        if (f.codigo_barras) invSetSuc.add(String(f.codigo_barras).trim().toLowerCase());
+      // Consultar TODOS los códigos no registrados en bloques de 60 (sin tope de 50)
+      for (let i = 0; i < codsNoReg.length; i += 60) {
+        const sliceCods = codsNoReg.slice(i, i + 60);
+        const chunk = sliceCods.map((c) => `"${c.split('"').join("")}"`).join(",");
+        const found = await safeSelect(
+          "inventario_sucursales",
+          `select=codigo_barras,clave_alterna&sucursal_id=eq.${sidDet}&eliminado=eq.false&codigo_barras=in.(${encodeURIComponent(chunk)})`
+        );
+        for (const f of found) {
+          if (f.codigo_barras) invSetSuc.add(String(f.codigo_barras).trim().toLowerCase());
+          if (f.clave_alterna) invSetSuc.add(String(f.clave_alterna).trim().toLowerCase());
+        }
+        // Revisar también clave_alterna o diferencias de mayúsculas/minúsculas en los códigos restantes
+        const pendientesAlt = sliceCods.filter((c) => !invSetSuc.has(c.toLowerCase()));
+        if (pendientesAlt.length > 0) {
+          const chunkAlt = pendientesAlt.map((c) => `"${c.split('"').join("")}"`).join(",");
+          const foundAlt = await safeSelect(
+            "inventario_sucursales",
+            `select=codigo_barras,clave_alterna&sucursal_id=eq.${sidDet}&eliminado=eq.false&clave_alterna=in.(${encodeURIComponent(chunkAlt)})`
+          );
+          for (const f of foundAlt) {
+            if (f.codigo_barras) invSetSuc.add(String(f.codigo_barras).trim().toLowerCase());
+            if (f.clave_alterna) invSetSuc.add(String(f.clave_alterna).trim().toLowerCase());
+          }
+          const faltantesCi = pendientesAlt.filter((c) => !invSetSuc.has(c.toLowerCase()) && /[a-zA-Z]/.test(c));
+          for (let j = 0; j < faltantesCi.length; j += 15) {
+            const orCi = faltantesCi
+              .slice(j, j + 15)
+              .map((c) => `codigo_barras.ilike.${encodeURIComponent(escapeIlikeExact(c))}`)
+              .join(",");
+            const freshCi = await safeSelect(
+              "inventario_sucursales",
+              `select=codigo_barras,clave_alterna&sucursal_id=eq.${sidDet}&eliminado=eq.false&or=(${orCi})`
+            );
+            for (const f of freshCi) {
+              if (f.codigo_barras) invSetSuc.add(String(f.codigo_barras).trim().toLowerCase());
+              if (f.clave_alterna) invSetSuc.add(String(f.clave_alterna).trim().toLowerCase());
+            }
+          }
+        }
       }
     } catch (_e) {}
   }
@@ -3079,18 +3120,19 @@ async function openConteoDetailModal(rowId) {
           const cls =
             it.estatus === "FALTANTE" ? "badge-danger" :
             it.estatus === "SOBRANTE" ? "badge-navy" :
-            esNoReg ? "badge-warn" : "badge-ok";
+            esNoReg && !yaEnInv ? "badge-warn" : "badge-ok";
+          const estTexto = esNoReg ? (yaEnInv ? "✔ EN INVENTARIO" : "NO REGISTRADO") : (it.estatus || "");
           const difVal = Number(it.diferencia || 0);
           const accHtml = esNoReg && !yaEnInv
             ? `<button type="button" class="btn btn-accent btn-xs" data-add-cd-idx="${idx}">➕ Agregar</button>`
-            : `<span style="color:#64748b;font-size:11px;">${esNoReg && yaEnInv ? "✔ Ya agregado" : "—"}</span>`;
+            : `<span style="color:${esNoReg && yaEnInv ? "#059669;font-weight:700;" : "#64748b;"}font-size:11px;">${esNoReg && yaEnInv ? "✔ Ya agregado" : "—"}</span>`;
           return `<tr>
             <td><b>${esc(it.nombre || it.codigo)}</b><div style="font-size:11px;color:#64748b;"><code>${esc(it.codigo)}</code>${it.localizacion ? ` · ${esc(it.localizacion)}` : ""}</div></td>
             <td class="num"><b>${Number(it.contado || 0)}</b></td>
             <td class="num">${Number(it.teorico || 0)}</td>
             <td class="num"><b>${difVal > 0 ? "+" : ""}${difVal}</b></td>
             <td class="num">${money(it.dif_costo || 0)}</td>
-            <td><span class="badge ${cls}">${esc(esNoReg ? "NO REGISTRADO" : (it.estatus || ""))}</span></td>
+            <td><span class="badge ${cls}">${esc(estTexto)}</span></td>
             <td>${accHtml}</td>
           </tr>`;
         })

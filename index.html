@@ -16,7 +16,7 @@
   <link rel="apple-touch-icon" href="./icons/apple-touch-icon.png" />
   <link rel="icon" type="image/png" href="./icons/icon-192.png" />
 
-  <link rel="stylesheet" href="./styles.css?v=1.31" />
+  <link rel="stylesheet" href="./styles.css?v=1.32" />
   <!-- Respaldo ligero de escáner de códigos de barras para iPhone Safari (en Android usa BarcodeDetector nativo ultrarrápido) -->
   <script src="https://unpkg.com/html5-qrcode@2.3.8/html5-qrcode.min.js" defer></script>
 </head>
@@ -188,6 +188,10 @@
           <video id="emp-scanner-video" autoplay playsinline muted></video>
           <div id="emp-qr-reader" class="hidden"></div>
           <div id="emp-laser-line" class="scanner-laser-line"></div>
+          <div id="emp-cam-controls" class="scanner-cam-controls hidden">
+            <button type="button" id="btn-emp-zoom" class="scanner-ctrl-btn hidden" title="Cambiar zoom de cámara">🔍 1.5x</button>
+            <button type="button" id="btn-emp-torch" class="scanner-ctrl-btn hidden" title="Encender/apagar linterna">🔦</button>
+          </div>
           <div id="emp-scanner-pill" class="scanner-status-pill">📷 Apunta al código de barras...</div>
         </div>
 
@@ -1213,8 +1217,15 @@
         <h3>📷 Escáner de Código de Barras</h3>
         <button type="button" class="modal-close" id="btn-close-scanner">✕</button>
       </div>
-      <video id="scanner-video" autoplay playsinline muted></video>
-      <div id="scanner-qr-reader" class="hidden" style="width:100%;min-height:220px;"></div>
+      <div class="scanner-viewport-wrap" style="margin-bottom:8px;">
+        <video id="scanner-video" autoplay playsinline muted></video>
+        <div id="scanner-qr-reader" class="hidden"></div>
+        <div id="admin-laser-line" class="scanner-laser-line"></div>
+        <div id="admin-cam-controls" class="scanner-cam-controls hidden">
+          <button type="button" id="btn-admin-zoom" class="scanner-ctrl-btn hidden" title="Cambiar zoom de cámara">🔍 1.5x</button>
+          <button type="button" id="btn-admin-torch" class="scanner-ctrl-btn hidden" title="Encender/apagar linterna">🔦</button>
+        </div>
+      </div>
       <p id="scanner-msg" style="font-size:12px;color:#475569;margin:8px 0 0;text-align:center;">
         Apunta la cámara al código de barras del producto...
       </p>
@@ -1390,9 +1401,9 @@
 
   <div id="toast" class="toast hidden"></div>
 
-  <script src="./qr.js?v=1.31"></script>
-  <script src="./config.js?v=1.31"></script>
-  <script src="./conteo.js?v=1.31"></script>
-  <script src="./app.js?v=1.31"></script>
+  <script src="./qr.js?v=1.32"></script>
+  <script src="./config.js?v=1.32"></script>
+  <script src="./conteo.js?v=1.32"></script>
+  <script src="./app.js?v=1.32"></script>
 </body>
 </html>

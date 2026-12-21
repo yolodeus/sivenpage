@@ -828,9 +828,52 @@ table.siven-table tbody tr.clickable {
   display: block;
 }
 
-#emp-qr-reader {
+#emp-qr-reader,
+#scanner-qr-reader {
   width: 100%;
-  min-height: 195px;
+  height: 220px;
+  overflow: hidden;
+  background: #000000;
+  border: none !important;
+}
+
+#emp-qr-reader video,
+#scanner-qr-reader video {
+  width: 100% !important;
+  height: 220px !important;
+  object-fit: cover !important;
+  display: block !important;
+}
+
+#emp-qr-reader #qr-shaded-region,
+#scanner-qr-reader #qr-shaded-region {
+  display: none !important;
+}
+
+.scanner-cam-controls {
+  position: absolute;
+  top: 8px;
+  right: 8px;
+  display: flex;
+  gap: 6px;
+  z-index: 4;
+}
+
+.scanner-ctrl-btn {
+  border: 1px solid rgba(255, 255, 255, 0.35);
+  background: rgba(7, 21, 37, 0.78);
+  color: #ffffff;
+  font-size: 11.5px;
+  font-weight: 700;
+  padding: 4px 9px;
+  border-radius: 999px;
+  cursor: pointer;
+}
+
+.scanner-ctrl-btn.active {
+  background: #2ee59d;
+  color: #071525;
+  border-color: #2ee59d;
 }
 
 .scanner-laser-line {

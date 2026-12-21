@@ -28,6 +28,7 @@ window.SivenConteoMovil = (function () {
     camStream: null,
     camTimerId: null,
     camDetectBusy: false,
+    camBoostTimerId: null,
     html5Qr: null,
     lastScannedRaw: "",
     lastScannedAt: 0,
@@ -428,8 +429,12 @@ window.SivenConteoMovil = (function () {
 
   function handleUnregPhotoButtonClick() {
     // Si la cámara del escáner ya está activa en vivo, capturar frame directo sin interrumpir ni reiniciar la cámara
-    const video = $("emp-scanner-video");
-    if (st.camActive && st.camStream && video && !video.classList.contains("hidden") && video.readyState >= 2 && video.videoWidth > 0) {
+    const vidMain = $("emp-scanner-video");
+    const vidIos = $("emp-qr-reader") ? $("emp-qr-reader").querySelector("video") : null;
+    const video = (vidMain && !vidMain.classList.contains("hidden") && vidMain.readyState >= 2 && vidMain.videoWidth > 0)
+      ? vidMain
+      : (vidIos && vidIos.readyState >= 2 && vidIos.videoWidth > 0 ? vidIos : null);
+    if (st.camActive && video) {
       try {
         const dataUrl = compressImageElementToDataUrl(video, video.videoWidth, video.videoHeight);
         if (dataUrl) {
@@ -868,9 +873,11 @@ window.SivenConteoMovil = (function () {
     // Evitar lectura repetida del MISMO código durante 1.1s (cualquier código diferente entra al instante)
     if (clean === st.lastScannedRaw && now - st.lastScannedAt < 1100) return;
 
-    // Consenso multi-fotograma: evita lecturas fantasma en empaques curvos o con brillo
-    const fmt = String(formatName || "").toLowerCase();
-    const requiredHits = (fmt.includes("itf") || fmt.includes("code_39") || fmt.includes("code39")) ? 3 : 2;
+    // Los códigos retail con dígito verificador (EAN-13, EAN-8, UPC-A/E, Code-128, QR) entran al 1er acierto;
+    // solo formatos sin checksum estricto (ITF / Code-39) requieren consenso de 2 fotogramas.
+    const helper = window.SivenBarcodeHelper;
+    const isChecksummed = helper ? helper.isSelfChecksummedFormat(formatName, clean) : false;
+    const requiredHits = isChecksummed ? 1 : 2;
     if (clean === st.camCandidateCode && now - st.camCandidateAt < 1300) {
       st.camCandidateHits += 1;
     } else {
@@ -898,10 +905,11 @@ window.SivenConteoMovil = (function () {
     const pill = $("emp-scanner-pill");
     pill.textContent = "⏳ Activando cámara trasera...";
 
+    const helper = window.SivenBarcodeHelper;
     if ("BarcodeDetector" in window && navigator.mediaDevices && navigator.mediaDevices.getUserMedia) {
       try {
         const stream = await navigator.mediaDevices.getUserMedia({
-          video: { facingMode: { ideal: "environment" }, width: { ideal: 1280 }, height: { ideal: 720 } }
+          video: { facingMode: { ideal: "environment" }, width: { ideal: 1920 }, height: { ideal: 1080 } }
         });
         st.camStream = stream;
         st.camActive = true;
@@ -912,6 +920,9 @@ window.SivenConteoMovil = (function () {
         $("emp-laser-line").classList.remove("hidden");
         video.srcObject = stream;
         await video.play();
+        if (helper) {
+          helper.enhanceTrackControls(stream, $("btn-emp-zoom"), $("btn-emp-torch"), $("emp-cam-controls"));
+        }
 
         const detector = new window.BarcodeDetector({
           formats: ["ean_13", "ean_8", "code_128", "code_39", "upc_a", "upc_e", "itf", "qr_code"]
@@ -920,7 +931,6 @@ window.SivenConteoMovil = (function () {
         $("btn-emp-toggle-cam").textContent = "⏹ Detener Escáner";
         $("btn-emp-toggle-cam").className = "btn btn-danger";
 
-        // Ciclo regulado cada 180 ms (~5.5 lecturas/seg) para no saturar la GPU ni congelar el video
         const tick = async () => {
           if (!st.camActive) return;
           ensureVideoPlaying();
@@ -935,10 +945,10 @@ window.SivenConteoMovil = (function () {
             st.camDetectBusy = false;
           }
           if (st.camActive) {
-            st.camTimerId = setTimeout(tick, 180);
+            st.camTimerId = setTimeout(tick, 160);
           }
         };
-        st.camTimerId = setTimeout(tick, 180);
+        st.camTimerId = setTimeout(tick, 160);
         return;
       } catch (err) {
         pill.textContent = `⚠ Error cámara: ${err.message}`;
@@ -947,22 +957,49 @@ window.SivenConteoMovil = (function () {
       }
     }
 
+    // Motor Full-Frame HD + Acelerador 1D (EAN-13 / UPC-A / EAN-8) para iPhone / iPad Safari (sin rectángulo restrictivo)
     if (window.Html5Qrcode) {
       try {
         $("emp-scanner-video").classList.add("hidden");
-        $("emp-laser-line").classList.add("hidden");
         $("emp-qr-reader").classList.remove("hidden");
-        st.html5Qr = new window.Html5Qrcode("emp-qr-reader");
-        await st.html5Qr.start(
-          { facingMode: "environment" },
-          { fps: 8, qrbox: { width: 240, height: 120 } },
-          (decodedText, decodedResult) => onCameraCodeDetected(decodedText, (decodedResult && decodedResult.result && decodedResult.result.format && decodedResult.result.format.formatName) || ""),
-          () => {}
+        $("emp-laser-line").classList.remove("hidden");
+        const onDec = (decodedText, decodedResult) => onCameraCodeDetected(
+          decodedText,
+          (decodedResult && decodedResult.result && decodedResult.result.format && decodedResult.result.format.formatName) || ""
         );
+        st.html5Qr = helper
+          ? await helper.startHtml5FullFrame("emp-qr-reader", onDec)
+          : await (async () => {
+              const h = new window.Html5Qrcode("emp-qr-reader");
+              await h.start({ facingMode: "environment" }, { fps: 14, disableFlip: false }, onDec, () => {});
+              return h;
+            })();
         st.camActive = true;
-        pill.textContent = "📷 Cámara activa — apunta al código";
+        pill.textContent = "📷 Cámara HD activa — apunta al código (~20 cm)";
         $("btn-emp-toggle-cam").textContent = "⏹ Detener Escáner";
         $("btn-emp-toggle-cam").className = "btn btn-danger";
+
+        const innerVid = $("emp-qr-reader") ? $("emp-qr-reader").querySelector("video") : null;
+        if (helper && innerVid) {
+          helper.enhanceTrackControls(innerVid, $("btn-emp-zoom"), $("btn-emp-torch"), $("emp-cam-controls"));
+          const fastDetect = helper.createFast1DDetector();
+          const boostTick = () => {
+            if (!st.camActive) return;
+            try {
+              const vNow = $("emp-qr-reader") ? $("emp-qr-reader").querySelector("video") : null;
+              if (!st.pendingItem && vNow && vNow.readyState >= 2) {
+                const hit = fastDetect(vNow);
+                if (hit && hit.rawValue) {
+                  onCameraCodeDetected(hit.rawValue, hit.format || "ean_13");
+                }
+              }
+            } catch (_e) {}
+            if (st.camActive) {
+              st.camBoostTimerId = setTimeout(boostTick, 140);
+            }
+          };
+          st.camBoostTimerId = setTimeout(boostTick, 220);
+        }
         return;
       } catch (err) {
         pill.textContent = `⚠ No se pudo abrir cámara: ${err.message || err}`;
@@ -981,6 +1018,11 @@ window.SivenConteoMovil = (function () {
       clearTimeout(st.camTimerId);
       st.camTimerId = null;
     }
+    if (st.camBoostTimerId) {
+      clearTimeout(st.camBoostTimerId);
+      st.camBoostTimerId = null;
+    }
+    if ($("emp-cam-controls")) $("emp-cam-controls").classList.add("hidden");
     if (st.camStream) {
       st.camStream.getTracks().forEach((t) => t.stop());
       st.camStream = null;

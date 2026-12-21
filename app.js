@@ -83,6 +83,7 @@ const state = {
   deferredInstallPrompt: null,
   scannerStream: null,
   scannerLoopId: null,
+  scannerBoostId: null,
   scannerHtml5Qr: null,
   scannerBusy: false,
   scannerTarget: "inv_search",
@@ -4300,8 +4301,9 @@ function onAdminCameraRawDetect(rawValue, formatName = "") {
   const clean = String(rawValue || "").trim();
   if (!clean) return;
   const now = Date.now();
-  const fmt = String(formatName || "").toLowerCase();
-  const reqHits = (fmt.includes("itf") || fmt.includes("code_39") || fmt.includes("code39")) ? 3 : 2;
+  const helper = window.SivenBarcodeHelper;
+  const isChecksummed = helper ? helper.isSelfChecksummedFormat(formatName, clean) : false;
+  const reqHits = isChecksummed ? 1 : 2;
   if (clean === state.scanCandCode && now - state.scanCandAt < 1300) {
     state.scanCandHits += 1;
   } else {
@@ -4458,10 +4460,11 @@ async function openBarcodeScanner(target = "inv_search") {
   const qrBox = $("scanner-qr-reader");
   msg.textContent = "⏳ Activando cámara trasera...";
 
+  const helper = window.SivenBarcodeHelper;
   if ("BarcodeDetector" in window && navigator.mediaDevices && navigator.mediaDevices.getUserMedia) {
     try {
       const stream = await navigator.mediaDevices.getUserMedia({
-        video: { facingMode: { ideal: "environment" }, width: { ideal: 1280 }, height: { ideal: 720 } }
+        video: { facingMode: { ideal: "environment" }, width: { ideal: 1920 }, height: { ideal: 1080 } }
       });
       state.scannerStream = stream;
       state.scannerBusy = false;
@@ -4469,6 +4472,9 @@ async function openBarcodeScanner(target = "inv_search") {
       video.classList.remove("hidden");
       video.srcObject = stream;
       await video.play();
+      if (helper) {
+        helper.enhanceTrackControls(stream, $("btn-admin-zoom"), $("btn-admin-torch"), $("admin-cam-controls"));
+      }
 
       const detector = new window.BarcodeDetector({
         formats: ["ean_13", "ean_8", "code_128", "code_39", "upc_a", "upc_e", "itf", "qr_code"]
@@ -4489,10 +4495,10 @@ async function openBarcodeScanner(target = "inv_search") {
           state.scannerBusy = false;
         }
         if (state.scannerStream) {
-          state.scannerLoopId = setTimeout(tick, 180);
+          state.scannerLoopId = setTimeout(tick, 160);
         }
       };
-      state.scannerLoopId = setTimeout(tick, 180);
+      state.scannerLoopId = setTimeout(tick, 160);
       return;
     } catch (err) {
       msg.textContent = `⚠ No se pudo abrir la cámara: ${err.message}`;
@@ -4500,19 +4506,46 @@ async function openBarcodeScanner(target = "inv_search") {
     }
   }
 
-  // Respaldo completo para iPhone / iPad (iOS Safari) usando Html5Qrcode
+  // Motor Full-Frame HD + Acelerador 1D (EAN-13 / UPC-A / EAN-8) para iPhone / iPad Safari (sin rectángulo)
   if (window.Html5Qrcode && qrBox) {
     try {
       video.classList.add("hidden");
       qrBox.classList.remove("hidden");
-      state.scannerHtml5Qr = new window.Html5Qrcode("scanner-qr-reader");
-      await state.scannerHtml5Qr.start(
-        { facingMode: "environment" },
-        { fps: 8, qrbox: { width: 240, height: 130 } },
-        (decodedText, decodedResult) => onAdminCameraRawDetect(decodedText, (decodedResult && decodedResult.result && decodedResult.result.format && decodedResult.result.format.formatName) || ""),
-        () => {}
+      const onDec = (decodedText, decodedResult) => onAdminCameraRawDetect(
+        decodedText,
+        (decodedResult && decodedResult.result && decodedResult.result.format && decodedResult.result.format.formatName) || ""
       );
-      msg.textContent = "📷 Apunta al código de barras (iOS)...";
+      state.scannerHtml5Qr = helper
+        ? await helper.startHtml5FullFrame("scanner-qr-reader", onDec)
+        : await (async () => {
+            const h = new window.Html5Qrcode("scanner-qr-reader");
+            await h.start({ facingMode: "environment" }, { fps: 14, disableFlip: false }, onDec, () => {});
+            return h;
+          })();
+      msg.textContent = "📷 Cámara HD activa — apunta al código (~20 cm)...";
+
+      const innerVid = qrBox.querySelector("video");
+      if (helper && innerVid) {
+        helper.enhanceTrackControls(innerVid, $("btn-admin-zoom"), $("btn-admin-torch"), $("admin-cam-controls"));
+        const fastDetect = helper.createFast1DDetector();
+        const boostTick = () => {
+          if (!state.scannerHtml5Qr) return;
+          try {
+            const vNow = qrBox.querySelector("video");
+            if (vNow && vNow.readyState >= 2) {
+              const hit = fastDetect(vNow);
+              if (hit && hit.rawValue) {
+                onAdminCameraRawDetect(hit.rawValue, hit.format || "ean_13");
+                if (!state.scannerHtml5Qr) return;
+              }
+            }
+          } catch (_e) {}
+          if (state.scannerHtml5Qr) {
+            state.scannerBoostId = setTimeout(boostTick, 140);
+          }
+        };
+        state.scannerBoostId = setTimeout(boostTick, 220);
+      }
       return;
     } catch (err) {
       msg.textContent = `⚠ No se pudo abrir la cámara: ${err.message || err}`;
@@ -4529,6 +4562,11 @@ async function closeBarcodeScanner() {
     clearTimeout(state.scannerLoopId);
     state.scannerLoopId = null;
   }
+  if (state.scannerBoostId) {
+    clearTimeout(state.scannerBoostId);
+    state.scannerBoostId = null;
+  }
+  if ($("admin-cam-controls")) $("admin-cam-controls").classList.add("hidden");
   if (state.scannerStream) {
     state.scannerStream.getTracks().forEach((t) => t.stop());
     state.scannerStream = null;

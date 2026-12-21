@@ -3911,6 +3911,47 @@ function openDuplicateProductModal(id) {
   setTimeout(() => $("ep-codigo").focus(), 40);
 }
 
+async function deleteProductById(prodId) {
+  const it = findLoadedProductById(prodId);
+  if (!it) {
+    toast("⚠ No se encontró el producto seleccionado.");
+    return;
+  }
+  const nomSuc = sucursalName(it.sucursal_id);
+  const okDel = window.confirm(
+    `¿Eliminar el producto "${it.nombre || it.codigo_barras}"?\n\n` +
+    `• Código: ${it.codigo_barras || "—"}\n` +
+    `• Sucursal: ${nomSuc}\n` +
+    `• Existencia actual: ${Number(it.existencia || 0)}\n\n` +
+    `Se marcará como eliminado en Supabase y dejará de aparecer en caja en la siguiente sincronización.`
+  );
+  if (!okDel) return;
+
+  const btn = document.querySelector(`#tbody-inv button[data-del-prod="${it.id}"]`);
+  if (btn) {
+    btn.disabled = true;
+    btn.textContent = "⏳";
+  }
+  try {
+    await window.sivenClient.update("inventario_sucursales", `id=eq.${it.id}`, {
+      eliminado: true,
+      actualizado_por_admin: true,
+      ultima_actualizacion: nowISOFull()
+    });
+    const nextPage = (state.inventario && state.inventario.length <= 1 && state.invPage > 1)
+      ? state.invPage - 1
+      : state.invPage;
+    await Promise.all([fetchInventarioCloud(nextPage), fetchInventarioKpiSummary()]);
+    toast(`🗑 Producto "${it.nombre || it.codigo_barras}" eliminado (bajará a caja automáticamente).`);
+  } catch (err) {
+    if (btn) {
+      btn.disabled = false;
+      btn.textContent = "🗑";
+    }
+    toast(`⚠ Error al eliminar: ${err.message}`);
+  }
+}
+
 async function saveEditProduct(e) {
   e.preventDefault();
   const mode = $("ep-mode").value || "edit";

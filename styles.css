@@ -1707,3 +1707,255 @@ button:disabled {
   pointer-events: none;
   transform: none !important;
 }
+
+/* ==================== HISTORIAL DE CORTES Y MOVIMIENTOS (v1.33) ==================== */
+.resumen-det-controls {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.caja-subswitch {
+  display: inline-flex;
+  gap: 6px;
+  background: #e2ecf5;
+  padding: 4px;
+  border-radius: 10px;
+}
+
+.caja-subbtn {
+  border: none;
+  background: transparent;
+  color: var(--siven-navy);
+  font-size: 12px;
+  font-weight: 800;
+  padding: 7px 12px;
+  border-radius: 8px;
+  cursor: pointer;
+}
+
+.caja-subbtn.active {
+  background: var(--siven-navy);
+  color: #2ee59d;
+}
+
+.caja-banner {
+  border-radius: 10px;
+  padding: 9px 12px;
+  font-size: 12px;
+  font-weight: 700;
+  margin-bottom: 10px;
+  border: 1px solid #fecaca;
+  background: #fef2f2;
+  color: #991b1b;
+}
+
+.caja-banner.is-warn {
+  border-color: #fde047;
+  background: #fef9c3;
+  color: #854d0e;
+}
+
+.caja-banner.is-error {
+  border-color: #fecaca;
+  background: #fef2f2;
+  color: #991b1b;
+}
+
+.caja-kpi-strip {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 8px;
+  margin-bottom: 10px;
+}
+
+.caja-kpi-mini {
+  background: #f8fafc;
+  border: 1px solid var(--siven-border);
+  border-radius: 10px;
+  padding: 9px 11px;
+}
+
+.caja-kpi-mini span {
+  display: block;
+  font-size: 11px;
+  font-weight: 700;
+  color: var(--siven-muted);
+}
+
+.caja-kpi-val {
+  display: block;
+  margin-top: 2px;
+  font-size: 16px;
+  font-weight: 800;
+  color: var(--siven-navy);
+}
+
+.caja-pos { color: #15803d; }
+.caja-neg { color: #b91c1c; }
+.caja-info { color: #1d4ed8; }
+
+.caja-filter-bar {
+  display: grid;
+  grid-template-columns: 1fr auto auto;
+  gap: 8px;
+  margin-bottom: 10px;
+}
+
+.caja-filter-grid {
+  display: grid;
+  grid-template-columns: 1.4fr 1fr 1fr 1fr auto;
+  gap: 8px;
+  margin-bottom: 10px;
+}
+
+.caja-input,
+.caja-select {
+  width: 100%;
+  padding: 8px 10px;
+  border: 1px solid #b6c8d9;
+  border-radius: 8px;
+  background: #ffffff;
+  color: var(--siven-navy);
+  font-size: 13px;
+}
+
+.caja-strip-info {
+  font-size: 12px;
+  font-weight: 700;
+  color: #154360;
+  margin-bottom: 8px;
+}
+
+.caja-more-wrap {
+  text-align: center;
+  margin-top: 10px;
+}
+
+.caja-loading {
+  text-align: center;
+  padding: 24px 12px;
+  color: #0b5d7a;
+  font-weight: 700;
+}
+
+/* Modal Auditoría Caja */
+.modal-box-auditoria {
+  max-width: 780px;
+}
+
+.aud-modal-sub {
+  font-size: 12px;
+  font-weight: 700;
+  color: var(--siven-muted);
+  margin: 0 0 10px;
+}
+
+.aud-modal-body {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.aud-subtabs {
+  display: flex;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.aud-subtab-btn {
+  border: 1px solid var(--siven-border);
+  background: #f1f5f9;
+  color: var(--siven-navy);
+  font-size: 12px;
+  font-weight: 800;
+  padding: 7px 11px;
+  border-radius: 8px;
+  cursor: pointer;
+}
+
+.aud-subtab-btn.active {
+  background: var(--siven-navy);
+  color: #2ee59d;
+  border-color: var(--siven-navy);
+}
+
+.aud-kv-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+}
+
+.aud-kv {
+  background: #f8fafc;
+  border: 1px solid var(--siven-border);
+  border-radius: 8px;
+  padding: 8px 10px;
+}
+
+.aud-kv span {
+  display: block;
+  font-size: 11px;
+  font-weight: 700;
+  color: var(--siven-muted);
+}
+
+.aud-kv strong {
+  display: block;
+  font-size: 13px;
+  color: var(--siven-navy);
+  word-break: break-word;
+}
+
+.aud-sec-title {
+  margin: 6px 0 0;
+  font-size: 13px;
+  font-weight: 800;
+  color: #154360;
+}
+
+.aud-hint {
+  margin: 0 0 6px;
+  font-size: 12px;
+  color: var(--siven-muted);
+  font-weight: 600;
+}
+
+.aud-explain {
+  background: #f0fdf4;
+  border: 1px solid #bbf7d0;
+  border-radius: 9px;
+  padding: 10px 12px;
+  font-size: 12.5px;
+  color: #14532d;
+}
+
+.aud-explain ul {
+  margin: 6px 0 0;
+  padding-left: 18px;
+}
+
+.aud-table tr.aud-row-total td {
+  background: #eff6ff;
+  font-weight: 800;
+}
+
+.aud-back-wrap {
+  margin-bottom: 2px;
+}
+
+@media (max-width: 720px) {
+  .caja-kpi-strip {
+    grid-template-columns: 1fr;
+  }
+  .caja-filter-bar {
+    grid-template-columns: 1fr;
+  }
+  .caja-filter-grid {
+    grid-template-columns: 1fr 1fr;
+  }
+  .aud-kv-grid {
+    grid-template-columns: 1fr;
+  }
+}

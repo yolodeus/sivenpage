@@ -1040,6 +1040,7 @@ async function refreshAllData() {
     if (extraPromises.length) await Promise.all(extraPromises);
 
     renderEverything();
+    if (window.sivenCajaHistorial) window.sivenCajaHistorial.refreshActive();
     await fetchActiveCountOnly(false);
     statusEl.textContent = `🟢 En línea · Actualizado ${new Date().toLocaleTimeString("es-MX")} · ${state.sucursales.length} sucursal(es)`;
   } catch (err) {
@@ -4584,7 +4585,7 @@ async function closeBarcodeScanner() {
 // ==================== EXPORTAR CSV (EXCEL) ====================
 function exportActiveTabCsv() {
   const panel = document.querySelector(`#tab-${state.activeTab}`);
-  const table = panel ? panel.querySelector("table") : null;
+  const table = panel ? (panel.querySelector(".caja-subpanel:not(.hidden) table") || panel.querySelector("table")) : null;
   if (!table) {
     toast("No hay tabla visible para exportar.");
     return;
@@ -4650,6 +4651,8 @@ function switchTab(tabName) {
     fetchActiveCountOnly(false, true);
   } else if (tabName === "resurtido") {
     fetchResurtidoOnly(false, true);
+  } else if (tabName === "caja" && window.sivenCajaHistorial) {
+    window.sivenCajaHistorial.onTabShown();
   }
 }
 
@@ -4902,6 +4905,13 @@ function bindEvents() {
   });
 
   $("sel-resumen-detalle").addEventListener("change", renderResumenDetalle);
+  if ($("btn-resumen-ir-caja")) {
+    $("btn-resumen-ir-caja").addEventListener("click", () => {
+      const modo = $("sel-resumen-detalle") ? $("sel-resumen-detalle").value : "cortes";
+      if (window.sivenCajaHistorial) window.sivenCajaHistorial.openTab(modo === "ventas" ? "movimientos" : "cortes");
+      else switchTab("caja");
+    });
+  }
   $("inp-busq-inv").addEventListener("input", scheduleInventarioCloudSearch);
   $("inp-busq-inv").addEventListener("keydown", (e) => {
     if (e.key === "Enter") {

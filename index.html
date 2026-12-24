@@ -16,7 +16,7 @@
   <link rel="apple-touch-icon" href="./icons/apple-touch-icon.png" />
   <link rel="icon" type="image/png" href="./icons/icon-192.png" />
 
-  <link rel="stylesheet" href="./styles.css?v=1.32" />
+  <link rel="stylesheet" href="./styles.css?v=1.33" />
   <!-- Respaldo ligero de escáner de códigos de barras para iPhone Safari (en Android usa BarcodeDetector nativo ultrarrápido) -->
   <script src="https://unpkg.com/html5-qrcode@2.3.8/html5-qrcode.min.js" defer></script>
 </head>
@@ -390,6 +390,7 @@
       <!-- Pestañas del Administrador -->
       <nav class="tabs-scroller" id="tabs-bar">
         <button type="button" class="tab-chip active" data-tab="resumen" id="chip-resumen">📊 Resumen & Ranking</button>
+        <button type="button" class="tab-chip" data-tab="caja" id="chip-caja">💰 Cortes y Movimientos</button>
         <button type="button" class="tab-chip" data-tab="inventario" id="chip-inventario">📦 Inventario y Precios</button>
         <button type="button" class="tab-chip" data-tab="conteos" id="chip-conteos">📋 Conteos / Auditorías</button>
         <button type="button" class="tab-chip" data-tab="resurtido" id="chip-resurtido">🚚 Recibir Pedido</button>
@@ -429,16 +430,135 @@
         <div class="section-card">
           <div class="section-header">
             <h2 class="section-title">🧾 Últimas Ventas y Cortes de Caja</h2>
-            <select id="sel-resumen-detalle" style="padding:6px 10px;border-radius:8px;border:1px solid #b6c8d9;font-size:12px;font-weight:700;">
-              <option value="ventas">Ventas del Periodo</option>
-              <option value="cortes">Cortes y Movimientos de Caja</option>
-            </select>
+            <div class="resumen-det-controls">
+              <select id="sel-resumen-detalle" style="padding:6px 10px;border-radius:8px;border:1px solid #b6c8d9;font-size:12px;font-weight:700;">
+                <option value="ventas">Ventas del Periodo</option>
+                <option value="cortes">Cortes y Movimientos de Caja</option>
+              </select>
+              <button type="button" id="btn-resumen-ir-caja" class="btn btn-sm btn-accent">🔍 Historial Detallado</button>
+            </div>
           </div>
           <div class="table-wrap">
             <table class="siven-table">
               <thead id="thead-resumen-det"></thead>
               <tbody id="tbody-resumen-det"></tbody>
             </table>
+          </div>
+        </div>
+      </section>
+
+      <!-- TAB CAJA: HISTORIAL DETALLADO DE CORTES Y MOVIMIENTOS (SOLO ADMIN) -->
+      <section id="tab-caja" class="tab-panel hidden">
+        <div class="section-card">
+          <div class="section-header">
+            <h2 class="section-title">💰 Historial de Cortes de Caja y Movimientos</h2>
+            <div class="caja-subswitch" role="tablist">
+              <button type="button" class="caja-subbtn active" id="btn-caja-sub-cortes" role="tab" aria-selected="true">✂ Cortes de Caja</button>
+              <button type="button" class="caja-subbtn" id="btn-caja-sub-movs" role="tab" aria-selected="false">💱 Movimientos</button>
+            </div>
+          </div>
+
+          <div id="caja-banner" class="caja-banner hidden" role="status"></div>
+
+          <!-- SUB-PANEL 1: CORTES DE CAJA -->
+          <div id="caja-sub-cortes" class="caja-subpanel">
+            <div class="caja-kpi-strip">
+              <div class="caja-kpi-mini">
+                <span>Cortes listados</span>
+                <strong id="caja-kpi-cortes-cnt" class="caja-kpi-val">0</strong>
+              </div>
+              <div class="caja-kpi-mini">
+                <span>Ventas acumuladas</span>
+                <strong id="caja-kpi-cortes-vta" class="caja-kpi-val caja-pos">$0.00</strong>
+              </div>
+              <div class="caja-kpi-mini">
+                <span>Diferencia neta</span>
+                <strong id="caja-kpi-cortes-dif" class="caja-kpi-val">$0.00</strong>
+              </div>
+            </div>
+
+            <div class="caja-filter-bar">
+              <input type="search" id="caja-inp-busq-cortes" class="caja-input" placeholder="Buscar por folio, fecha, usuario, caja o sucursal..." />
+              <select id="caja-sel-lim-cortes" class="caja-select" aria-label="Límite de cortes">
+                <option value="50">Últimos 50</option>
+                <option value="100" selected>Últimos 100</option>
+                <option value="200">Últimos 200</option>
+              </select>
+              <button type="button" id="btn-caja-ref-cortes" class="btn btn-soft btn-sm">🔄 Actualizar</button>
+            </div>
+
+            <div class="table-wrap">
+              <table class="siven-table">
+                <thead>
+                  <tr>
+                    <th>Sucursal</th>
+                    <th>Folio</th>
+                    <th>Cierre</th>
+                    <th>Caja / Usuario</th>
+                    <th class="num">Tickets</th>
+                    <th class="num">Ventas</th>
+                    <th class="num">Efec. Esp.</th>
+                    <th class="num">Efec. Cont.</th>
+                    <th class="num">Diferencia</th>
+                    <th>Detalle</th>
+                  </tr>
+                </thead>
+                <tbody id="tbody-caja-cortes"></tbody>
+              </table>
+            </div>
+          </div>
+
+          <!-- SUB-PANEL 2: MOVIMIENTOS DE CAJA -->
+          <div id="caja-sub-movs" class="caja-subpanel hidden">
+            <div class="caja-filter-grid">
+              <input type="search" id="caja-inp-busq-movs" class="caja-input" placeholder="Buscar folio, motivo, usuario o corte..." />
+              <select id="caja-sel-tipo-mov" class="caja-select" aria-label="Tipo de movimiento">
+                <option value="">Todos los tipos</option>
+                <option value="ventas">Ventas</option>
+                <option value="entradas">Entradas manuales</option>
+                <option value="salidas">Salidas manuales</option>
+                <option value="compras">Compras en caja</option>
+                <option value="abonos">Abonos clientes</option>
+                <option value="fondo">Fondo inicial</option>
+              </select>
+              <select id="caja-sel-fp-mov" class="caja-select" aria-label="Forma de pago">
+                <option value="">Todas las formas</option>
+                <option value="efectivo">Efectivo</option>
+                <option value="tarjeta">Tarjeta</option>
+                <option value="transferencia">Transferencia</option>
+                <option value="vales">Vales</option>
+                <option value="cheque">Cheque</option>
+                <option value="crédito">Crédito</option>
+              </select>
+              <input type="text" id="caja-inp-corte-mov" class="caja-input" placeholder="Folio corte (ej. CORTE-101)" />
+              <button type="button" id="btn-caja-ref-movs" class="btn btn-soft btn-sm">🔄 Actualizar</button>
+            </div>
+
+            <div id="caja-strip-movs" class="caja-strip-info">Movimientos mostrados: 0</div>
+
+            <div class="table-wrap">
+              <table class="siven-table">
+                <thead>
+                  <tr>
+                    <th>Fecha / Hora</th>
+                    <th>Folio</th>
+                    <th>Corte</th>
+                    <th>Sucursal</th>
+                    <th>Tipo</th>
+                    <th>Pago</th>
+                    <th>Usuario</th>
+                    <th>Motivo / Concepto</th>
+                    <th class="num">Monto</th>
+                    <th>Detalle</th>
+                  </tr>
+                </thead>
+                <tbody id="tbody-caja-movs"></tbody>
+              </table>
+            </div>
+
+            <div id="wrap-caja-mas-movs" class="caja-more-wrap hidden">
+              <button type="button" id="btn-caja-mas-movs" class="btn btn-soft btn-sm">⬇ Cargar más movimientos</button>
+            </div>
           </div>
         </div>
       </section>
@@ -1399,11 +1519,24 @@
     </div>
   </div>
 
+  <!-- Modal Auditoría: Cómo se hizo el Corte o Movimiento (Solo Admin) -->
+  <div id="modal-caja-auditoria" class="modal-backdrop hidden">
+    <div class="modal-box modal-box-auditoria">
+      <div class="modal-header">
+        <h3 id="ca-modal-title">🔍 Detalle</h3>
+        <button type="button" class="modal-close" data-close="modal-caja-auditoria">✕</button>
+      </div>
+      <p id="ca-modal-sub" class="aud-modal-sub"></p>
+      <div id="ca-modal-body" class="aud-modal-body"></div>
+    </div>
+  </div>
+
   <div id="toast" class="toast hidden"></div>
 
-  <script src="./qr.js?v=1.32"></script>
-  <script src="./config.js?v=1.32"></script>
-  <script src="./conteo.js?v=1.32"></script>
-  <script src="./app.js?v=1.32"></script>
+  <script src="./qr.js?v=1.33"></script>
+  <script src="./config.js?v=1.33"></script>
+  <script src="./conteo.js?v=1.33"></script>
+  <script src="./app.js?v=1.33"></script>
+  <script src="./caja_historial.js?v=1.33"></script>
 </body>
 </html>

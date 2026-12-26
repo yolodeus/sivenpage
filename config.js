@@ -819,7 +819,16 @@ class SivenSupabaseClient {
 
     if (res.status === 204) return null;
     const text = await res.text();
-    return text ? JSON.parse(text) : [];
+    return this._parseJsonSeguro(text, []);
+  }
+
+  _parseJsonSeguro(text, fallback = null) {
+    if (!text) return fallback;
+    try {
+      return JSON.parse(text);
+    } catch (_err) {
+      throw new Error("Respuesta inválida del servidor (revisa tu conexión a internet o red Wi-Fi).");
+    }
   }
 
   select(table, query = "select=*") {
@@ -852,7 +861,7 @@ class SivenSupabaseClient {
     if (m) total = Number(m[1]);
 
     const text = await res.text();
-    const rows = text ? JSON.parse(text) : [];
+    const rows = this._parseJsonSeguro(text, []);
     return { rows: Array.isArray(rows) ? rows : [], total };
   }
 
@@ -875,7 +884,11 @@ class SivenSupabaseClient {
       return { ok: false, notFound: false, data: null, error: (err && err.message) || `Error HTTP ${res.status}` };
     }
     const text = await res.text();
-    return { ok: true, notFound: false, data: text ? JSON.parse(text) : null };
+    try {
+      return { ok: true, notFound: false, data: this._parseJsonSeguro(text, null) };
+    } catch (parseErr) {
+      return { ok: false, notFound: false, data: null, error: parseErr.message };
+    }
   }
 
   insert(table, payload) {

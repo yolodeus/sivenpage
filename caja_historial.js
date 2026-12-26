@@ -66,7 +66,7 @@
     box.className = "caja-banner" + (kind ? " is-" + kind : "");
   }
 
-  function switchCajaSubtab(subtab, forceFetch) {
+  function syncCajaSubtabUi(subtab) {
     cajaState.subtab = subtab === "movimientos" ? "movimientos" : "cortes";
     const isCortes = cajaState.subtab === "cortes";
 
@@ -85,7 +85,11 @@
     }
     if (panC) panC.classList.toggle("hidden", !isCortes);
     if (panM) panM.classList.toggle("hidden", isCortes);
+    return isCortes;
+  }
 
+  function switchCajaSubtab(subtab, forceFetch) {
+    const isCortes = syncCajaSubtabUi(subtab);
     if (isCortes) {
       fetchCajaCortes(Boolean(forceFetch));
     } else {
@@ -452,7 +456,7 @@
         <div class="aud-kv"><span>Periodo exacto</span><strong>${escTxt(det.fecha_inicio_iso || det.fecha_inicio_str || "")} → ${escTxt(det.fecha_fin_iso || det.fecha_fin_str || meta.fecha_cierre || "")}</strong></div>
         <div class="aud-kv"><span>Sucursal / Caja</span><strong>${escTxt(meta.sucursal_nombre || "")} · ${escTxt(aud.equipo_pc || meta.caja || "Caja 1")}</strong></div>
         <div class="aud-kv"><span>Responsable</span><strong>${escTxt(meta.usuario || det.usuario || "ADMIN")}</strong></div>
-        <div class="aud-kv"><span>SIVEN / Anti-duplicado</span><strong>v${escTxt(aud.version_siven || "2.20.33")} · ${Number(aud.cobros_venta_excluidos_cnt || 0)} cobro(s) excluidos</strong></div>
+        <div class="aud-kv"><span>SIVEN / Anti-duplicado</span><strong>v${escTxt(String(aud.version_siven || "2.20.33").replace(/^v+/i, ""))} · ${Number(aud.cobros_venta_excluidos_cnt || 0)} cobro(s) excluidos</strong></div>
       </div>
 
       <h4 class="aud-sec-title">📐 Fórmula exacta aplicada al Efectivo en Cajón</h4>
@@ -754,6 +758,11 @@
       backdrop.addEventListener("click", (e) => {
         if (e.target === backdrop) backdrop.classList.add("hidden");
       });
+      document.addEventListener("keydown", (e) => {
+        if (e.key === "Escape" && !backdrop.classList.contains("hidden")) {
+          backdrop.classList.add("hidden");
+        }
+      });
     }
   }
 
@@ -775,10 +784,11 @@
     },
     openTab: function (subtab) {
       initCajaBindings();
+      syncCajaSubtabUi(subtab);
       if (typeof switchTab === "function") {
-        cajaState.subtab = subtab === "movimientos" ? "movimientos" : "cortes";
         switchTab("caja");
-        switchCajaSubtab(cajaState.subtab, true);
+      } else {
+        this.onTabShown();
       }
     }
   };

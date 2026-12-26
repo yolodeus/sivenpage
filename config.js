@@ -849,12 +849,24 @@ class SivenSupabaseClient {
     const step = Math.max(100, Math.min(Number(pageSize) || 1000, 1000));
     const cap = Math.max(step, Number(maxRows) || 15000);
     const out = [];
+    const seenKeys = new Set();
     for (let offset = 0; offset < cap; offset += step) {
       const lim = Math.min(step, cap - offset);
       const qPag = `${cleanQ}${cleanQ ? "&" : ""}limit=${lim}&offset=${offset}`;
       const chunk = await this.request(`${table}?${qPag}`, { method: "GET", forceAnon: Boolean(forceAnon) });
       if (!Array.isArray(chunk) || !chunk.length) break;
-      for (const row of chunk) out.push(row);
+      for (const row of chunk) {
+        if (row && row.id !== undefined && row.id !== null) {
+          const k = `id:${row.id}`;
+          if (seenKeys.has(k)) continue;
+          seenKeys.add(k);
+        } else if (row && row.codigo_barras !== undefined && row.codigo_barras !== null) {
+          const k = `cb:${row.sucursal_id || ""}:${String(row.codigo_barras).trim().toLowerCase()}`;
+          if (seenKeys.has(k)) continue;
+          seenKeys.add(k);
+        }
+        out.push(row);
+      }
       if (chunk.length < lim) break;
     }
     return out;

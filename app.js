@@ -985,8 +985,15 @@ function nextDayISO(isoDate) {
 
 function buildVentasPeriodoQuery(sid) {
   const sucFilter = sid > 0 ? `&sucursal_id=eq.${sid}` : "";
-  const fIni = ($("inp-fecha-ini") && $("inp-fecha-ini").value || "").trim();
-  const fFin = ($("inp-fecha-fin") && $("inp-fecha-fin").value || "").trim();
+  let fIni = ($("inp-fecha-ini") && $("inp-fecha-ini").value || "").trim();
+  let fFin = ($("inp-fecha-fin") && $("inp-fecha-fin").value || "").trim();
+  if (fIni && fFin && fIni > fFin) {
+    const tmp = fIni;
+    fIni = fFin;
+    fFin = tmp;
+    if ($("inp-fecha-ini")) $("inp-fecha-ini").value = fIni;
+    if ($("inp-fecha-fin")) $("inp-fecha-fin").value = fFin;
+  }
   const fFinNext = nextDayISO(fFin);
   const dIniParam = fIni ? `&fecha=gte.${encodeURIComponent(fIni)}` : "";
   const dFinParam = fFinNext
@@ -1204,8 +1211,13 @@ function applyDynamicGiroTabs() {
 
 // ==================== CÁLCULOS Y RENDER ====================
 function getFilteredVentas() {
-  const dIni = parseDateOnly($("inp-fecha-ini").value);
-  const dFin = parseDateOnly($("inp-fecha-fin").value);
+  let dIni = parseDateOnly($("inp-fecha-ini").value);
+  let dFin = parseDateOnly($("inp-fecha-fin").value);
+  if (dIni && dFin && dIni > dFin) {
+    const tmp = dIni;
+    dIni = dFin;
+    dFin = tmp;
+  }
   return state.ventas.filter((v) => {
     const dv = parseDateOnly(v.fecha);
     if (!dv) return true;

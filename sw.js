@@ -1,13 +1,13 @@
-const CACHE_NAME = "siven-movil-pwa-v1.43.0";
+const CACHE_NAME = "siven-movil-pwa-v1.44.0";
 const APP_SHELL = [
   "./",
   "./index.html",
-  "./styles.css?v=1.43",
-  "./qr.js?v=1.43",
-  "./config.js?v=1.43",
-  "./conteo.js?v=1.43",
-  "./app.js?v=1.43",
-  "./caja_historial.js?v=1.43",
+  "./styles.css?v=1.44",
+  "./qr.js?v=1.44",
+  "./config.js?v=1.44",
+  "./conteo.js?v=1.44",
+  "./app.js?v=1.44",
+  "./caja_historial.js?v=1.44",
   "./manifest.json",
   "./icons/icon-192.png",
   "./icons/icon-512.png",

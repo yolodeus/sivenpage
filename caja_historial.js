@@ -306,7 +306,10 @@
       cajaState.movsHasMore = false;
       if (wrapMas) wrapMas.classList.add("hidden");
       if (tbody) {
-        tbody.innerHTML = `<tr><td colspan="10" class="empty-state">⏳ Cargando movimientos del ${escTxt(formatDateHuman(fechaDia))}...</td></tr>`;
+        const msgCarga = corteFol
+          ? `⏳ Buscando movimientos del corte ${escTxt(corteFol.toUpperCase())}...`
+          : `⏳ Cargando movimientos del ${escTxt(formatDateHuman(fechaDia))}...`;
+        tbody.innerHTML = `<tr><td colspan="10" class="empty-state">${msgCarga}</td></tr>`;
       }
     } else if (btnMas) {
       btnMas.disabled = true;
@@ -314,6 +317,8 @@
     }
 
     try {
+      // Si se busca por Folio de corte específico, omitir filtro de día para encontrar cortes de cualquier fecha
+      const fechaFiltroRpc = corteFol ? "" : fechaDia;
       let rpc = await window.sivenClient.callAdminRpc("siven_pwa_historial_movimientos", {
         p_sucursal_id: sid,
         p_tipo: tipo,
@@ -322,8 +327,8 @@
         p_corte_folio: corteFol,
         p_limite: CAJA_MOV_PAGE,
         p_offset: cajaState.movsOffset,
-        p_fecha_ini: fechaDia,
-        p_fecha_fin: fechaDia
+        p_fecha_ini: fechaFiltroRpc,
+        p_fecha_fin: fechaFiltroRpc
       });
       if (seq !== cajaState.reqSeqMovs) return;
 
@@ -366,7 +371,7 @@
       }
 
       let lote = Array.isArray(rpc.data) ? rpc.data : [];
-      if (usoRpcSinFecha && fechaDia) {
+      if (usoRpcSinFecha && fechaDia && !corteFol) {
         lote = lote.filter((m) => extractDateISO(m.fecha_iso || m.fecha_str) === fechaDia);
       }
       cajaState.movs = reset ? lote : cajaState.movs.concat(lote);
@@ -428,9 +433,12 @@
     const list = cajaState.movs || [];
     const balance = list.reduce((acc, m) => acc + Number(m.monto || 0), 0);
     const fechaDia = String((el("caja-inp-fecha-mov") && el("caja-inp-fecha-mov").value) || todayLocalISO()).trim();
+    const corteFol = String((el("caja-inp-corte-mov") && el("caja-inp-corte-mov").value) || "").trim();
     const strip = el("caja-strip-movs");
     if (strip) {
-      strip.textContent = `📅 ${formatDateHuman(fechaDia)} · Movimientos del día: ${list.length} · Balance del día: ${fmtMxn(balance, true)} MXN`;
+      strip.textContent = corteFol
+        ? `✂ Corte ${corteFol.toUpperCase()} · Movimientos: ${list.length} · Balance: ${fmtMxn(balance, true)} MXN`
+        : `📅 ${formatDateHuman(fechaDia)} · Movimientos del día: ${list.length} · Balance del día: ${fmtMxn(balance, true)} MXN`;
     }
 
     const tbody = el("tbody-caja-movs");
@@ -439,7 +447,10 @@
     if (!tbody) return;
 
     if (!list.length) {
-      tbody.innerHTML = `<tr><td colspan="10" class="empty-state">Sin movimientos registrados el ${escTxt(formatDateHuman(fechaDia))}. Cambia la fecha arriba para consultar días anteriores.</td></tr>`;
+      const msgVacio = corteFol
+        ? `Sin movimientos registrados para el folio de corte ${escTxt(corteFol.toUpperCase())}.`
+        : `Sin movimientos registrados el ${escTxt(formatDateHuman(fechaDia))}. Cambia la fecha arriba para consultar días anteriores.`;
+      tbody.innerHTML = `<tr><td colspan="10" class="empty-state">${msgVacio}</td></tr>`;
       return;
     }
 

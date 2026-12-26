@@ -127,7 +127,7 @@
       if (!rpc.ok) {
         if (rpc.notFound) {
           setBanner(
-            "Aún no están instalados los RPCs de auditoría detallada en Supabase. Abre SIVEN PC v2.20.33 y sincroniza una vez para activarlos automáticamente. Mostrando vista básica previa:",
+            "Aún no están instalados los RPCs de auditoría detallada en Supabase. Abre SIVEN PC v2.20.46+ y sincroniza una vez para activarlos automáticamente. Mostrando vista básica previa:",
             "warn"
           );
           cajaState.cortes = buildFallbackCortes(sid, busq);
@@ -266,7 +266,7 @@
       if (!rpc.ok) {
         if (rpc.notFound) {
           setBanner(
-            "Aún no están instalados los RPCs de movimientos detallados en Supabase. Abre SIVEN PC v2.20.33 y sincroniza una vez para activarlos automáticamente. Mostrando vista básica previa:",
+            "Aún no están instalados los RPCs de movimientos detallados en Supabase. Abre SIVEN PC v2.20.46+ y sincroniza una vez para activarlos automáticamente. Mostrando vista básica previa:",
             "warn"
           );
           cajaState.movs = buildFallbackMovs(sid, busq);

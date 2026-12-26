@@ -16,7 +16,7 @@
   <link rel="apple-touch-icon" href="./icons/apple-touch-icon.png" />
   <link rel="icon" type="image/png" href="./icons/icon-192.png" />
 
-  <link rel="stylesheet" href="./styles.css?v=1.39" />
+  <link rel="stylesheet" href="./styles.css?v=1.40" />
   <!-- Respaldo ligero de escáner de códigos de barras para iPhone Safari (en Android usa BarcodeDetector nativo ultrarrápido) -->
   <script src="https://unpkg.com/html5-qrcode@2.3.8/html5-qrcode.min.js" defer></script>
 </head>
@@ -510,6 +510,14 @@
 
           <!-- SUB-PANEL 2: MOVIMIENTOS DE CAJA -->
           <div id="caja-sub-movs" class="caja-subpanel hidden">
+            <div class="caja-date-bar" role="group" aria-label="Filtrar movimientos por día">
+              <span class="caja-date-lbl">📅 Día:</span>
+              <button type="button" id="btn-caja-dia-ant" class="btn btn-soft btn-sm caja-day-nav" title="Día anterior" aria-label="Día anterior">◀</button>
+              <input type="date" id="caja-inp-fecha-mov" class="caja-input caja-date-input" aria-label="Fecha de movimientos" />
+              <button type="button" id="btn-caja-dia-sig" class="btn btn-soft btn-sm caja-day-nav" title="Día siguiente" aria-label="Día siguiente">▶</button>
+              <button type="button" id="btn-caja-dia-hoy" class="btn btn-accent btn-sm">Hoy</button>
+              <button type="button" id="btn-caja-dia-ayer" class="btn btn-soft btn-sm">Ayer</button>
+            </div>
             <div class="caja-filter-grid">
               <input type="search" id="caja-inp-busq-movs" class="caja-input" placeholder="Buscar folio, motivo, usuario o corte..." />
               <select id="caja-sel-tipo-mov" class="caja-select" aria-label="Tipo de movimiento">
@@ -1533,10 +1541,10 @@
 
   <div id="toast" class="toast hidden"></div>
 
-  <script src="./qr.js?v=1.39"></script>
-  <script src="./config.js?v=1.39"></script>
-  <script src="./conteo.js?v=1.39"></script>
-  <script src="./app.js?v=1.39"></script>
-  <script src="./caja_historial.js?v=1.39"></script>
+  <script src="./qr.js?v=1.40"></script>
+  <script src="./config.js?v=1.40"></script>
+  <script src="./conteo.js?v=1.40"></script>
+  <script src="./app.js?v=1.40"></script>
+  <script src="./caja_historial.js?v=1.40"></script>
 </body>
 </html>

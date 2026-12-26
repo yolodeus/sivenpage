@@ -1803,6 +1803,37 @@ button:disabled {
   margin-bottom: 10px;
 }
 
+.caja-date-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  margin-bottom: 10px;
+  background: #f8fafc;
+  border: 1px solid var(--siven-border);
+  border-radius: 10px;
+  padding: 7px 10px;
+}
+
+.caja-date-lbl {
+  font-size: 12px;
+  font-weight: 800;
+  color: var(--siven-navy);
+}
+
+.caja-date-bar .caja-date-input {
+  flex: 1 1 140px;
+  min-width: 132px;
+  max-width: 210px;
+  font-weight: 700;
+}
+
+.caja-date-bar .caja-day-nav {
+  min-width: 36px;
+  padding: 7px 10px;
+  font-weight: 800;
+}
+
 .caja-filter-grid {
   display: grid;
   grid-template-columns: 1.4fr 1fr 1fr 1fr auto;

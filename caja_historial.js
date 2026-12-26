@@ -48,6 +48,62 @@
     return (n < 0 ? "-" : "") + "$" + absTxt;
   }
 
+  function todayLocalISO() {
+    const d = new Date();
+    const y = d.getFullYear();
+    const m = String(d.getMonth() + 1).padStart(2, "0");
+    const day = String(d.getDate()).padStart(2, "0");
+    return `${y}-${m}-${day}`;
+  }
+
+  function shiftDateISO(isoStr, deltaDays) {
+    const base = /^\d{4}-\d{2}-\d{2}$/.test(String(isoStr || "")) ? String(isoStr) : todayLocalISO();
+    const parts = base.split("-").map(Number);
+    const dt = new Date(parts[0], parts[1] - 1, parts[2] + Number(deltaDays || 0));
+    const y = dt.getFullYear();
+    const m = String(dt.getMonth() + 1).padStart(2, "0");
+    const day = String(dt.getDate()).padStart(2, "0");
+    return `${y}-${m}-${day}`;
+  }
+
+  function extractDateISO(txt) {
+    const s = String(txt || "").trim();
+    if (!s) return "";
+    const mIso = s.match(/^(\d{4})-(\d{2})-(\d{2})/);
+    if (mIso) return `${mIso[1]}-${mIso[2]}-${mIso[3]}`;
+    const mMx = s.match(/^(\d{2})\/(\d{2})\/(\d{4})/);
+    if (mMx) return `${mMx[3]}-${mMx[2]}-${mMx[1]}`;
+    return "";
+  }
+
+  function formatDateHuman(isoStr) {
+    const m = String(isoStr || "").match(/^(\d{4})-(\d{2})-(\d{2})$/);
+    if (!m) return String(isoStr || "");
+    return `${m[3]}/${m[2]}/${m[1]}`;
+  }
+
+  function syncMovDatePills(fechaDia) {
+    const hoy = todayLocalISO();
+    const ayer = shiftDateISO(hoy, -1);
+    const btnHoy = el("btn-caja-dia-hoy");
+    const btnAyer = el("btn-caja-dia-ayer");
+    if (btnHoy) {
+      btnHoy.classList.toggle("btn-accent", fechaDia === hoy);
+      btnHoy.classList.toggle("btn-soft", fechaDia !== hoy);
+    }
+    if (btnAyer) {
+      btnAyer.classList.toggle("btn-accent", fechaDia === ayer);
+      btnAyer.classList.toggle("btn-soft", fechaDia !== ayer);
+    }
+  }
+
+  function setMovDateAndReload(isoStr) {
+    const inp = el("caja-inp-fecha-mov");
+    if (inp) inp.value = isoStr || "";
+    syncMovDatePills(isoStr || "");
+    fetchCajaMovimientos(true);
+  }
+
   function activeBranchId() {
     const sel = el("sel-sucursal");
     if (sel) return Number(sel.value || 0);
@@ -127,7 +183,7 @@
       if (!rpc.ok) {
         if (rpc.notFound) {
           setBanner(
-            "Aún no están instalados los RPCs de auditoría detallada en Supabase. Abre SIVEN PC v2.20.46+ y sincroniza una vez para activarlos automáticamente. Mostrando vista básica previa:",
+            "Aún no están instalados los RPCs de auditoría detallada en Supabase. Abre SIVEN PC v2.20.47+ y sincroniza una vez (o ejecuta el SQL en Supabase) para activarlos. Mostrando vista básica previa:",
             "warn"
           );
           cajaState.cortes = buildFallbackCortes(sid, busq);
@@ -223,7 +279,7 @@
     }).join("");
   }
 
-  // ==================== CARGA DE MOVIMIENTOS ====================
+  // ==================== CARGA DE MOVIMIENTOS POR DÍA ====================
   async function fetchCajaMovimientos(reset) {
     if (!window.sivenClient || !window.sivenClient.url) return;
     const sid = activeBranchId();
@@ -231,6 +287,12 @@
     const fp = String((el("caja-sel-fp-mov") && el("caja-sel-fp-mov").value) || "");
     const busq = String((el("caja-inp-busq-movs") && el("caja-inp-busq-movs").value) || "").trim();
     const corteFol = String((el("caja-inp-corte-mov") && el("caja-inp-corte-mov").value) || "").trim();
+    const inpFecha = el("caja-inp-fecha-mov");
+    if (inpFecha && !inpFecha.value) {
+      inpFecha.value = todayLocalISO();
+    }
+    const fechaDia = String((inpFecha && inpFecha.value) || todayLocalISO()).trim();
+    syncMovDatePills(fechaDia);
 
     const seq = ++cajaState.reqSeqMovs;
     const tbody = el("tbody-caja-movs");
@@ -244,7 +306,7 @@
       cajaState.movsHasMore = false;
       if (wrapMas) wrapMas.classList.add("hidden");
       if (tbody) {
-        tbody.innerHTML = `<tr><td colspan="10" class="empty-state">⏳ Cargando historial de movimientos...</td></tr>`;
+        tbody.innerHTML = `<tr><td colspan="10" class="empty-state">⏳ Cargando movimientos del ${escTxt(formatDateHuman(fechaDia))}...</td></tr>`;
       }
     } else if (btnMas) {
       btnMas.disabled = true;
@@ -252,24 +314,45 @@
     }
 
     try {
-      const rpc = await window.sivenClient.callAdminRpc("siven_pwa_historial_movimientos", {
+      let rpc = await window.sivenClient.callAdminRpc("siven_pwa_historial_movimientos", {
         p_sucursal_id: sid,
         p_tipo: tipo,
         p_forma_pago: fp,
         p_busqueda: busq,
         p_corte_folio: corteFol,
         p_limite: CAJA_MOV_PAGE,
-        p_offset: cajaState.movsOffset
+        p_offset: cajaState.movsOffset,
+        p_fecha_ini: fechaDia,
+        p_fecha_fin: fechaDia
       });
       if (seq !== cajaState.reqSeqMovs) return;
+
+      let usoRpcSinFecha = false;
+      if (!rpc.ok && rpc.notFound) {
+        // Compatibilidad si Supabase aún tiene la firma de 7 parámetros (v2.20.45/46)
+        const rpcLegacy = await window.sivenClient.callAdminRpc("siven_pwa_historial_movimientos", {
+          p_sucursal_id: sid,
+          p_tipo: tipo,
+          p_forma_pago: fp,
+          p_busqueda: busq,
+          p_corte_folio: corteFol,
+          p_limite: 300,
+          p_offset: 0
+        });
+        if (seq !== cajaState.reqSeqMovs) return;
+        if (rpcLegacy.ok) {
+          rpc = rpcLegacy;
+          usoRpcSinFecha = true;
+        }
+      }
 
       if (!rpc.ok) {
         if (rpc.notFound) {
           setBanner(
-            "Aún no están instalados los RPCs de movimientos detallados en Supabase. Abre SIVEN PC v2.20.46+ y sincroniza una vez para activarlos automáticamente. Mostrando vista básica previa:",
+            "Aún no están instalados los RPCs de movimientos detallados en Supabase. Abre SIVEN PC v2.20.47+ y sincroniza una vez (o ejecuta el SQL en Supabase) para activarlos. Mostrando vista básica por día:",
             "warn"
           );
-          cajaState.movs = buildFallbackMovs(sid, busq);
+          cajaState.movs = buildFallbackMovs(sid, busq, tipo, fp, fechaDia);
           cajaState.movsHasMore = false;
           renderCajaMovimientos();
           return;
@@ -282,10 +365,13 @@
         return;
       }
 
-      const lote = Array.isArray(rpc.data) ? rpc.data : [];
+      let lote = Array.isArray(rpc.data) ? rpc.data : [];
+      if (usoRpcSinFecha && fechaDia) {
+        lote = lote.filter((m) => extractDateISO(m.fecha_iso || m.fecha_str) === fechaDia);
+      }
       cajaState.movs = reset ? lote : cajaState.movs.concat(lote);
       cajaState.movsOffset += lote.length;
-      cajaState.movsHasMore = lote.length >= CAJA_MOV_PAGE;
+      cajaState.movsHasMore = (!usoRpcSinFecha) && lote.length >= CAJA_MOV_PAGE;
       renderCajaMovimientos();
     } catch (err) {
       if (seq !== cajaState.reqSeqMovs) return;
@@ -301,13 +387,19 @@
     }
   }
 
-  function buildFallbackMovs(sid, busq) {
+  function buildFallbackMovs(sid, busq, tipo, fp, fechaDia) {
     const raw = (typeof state !== "undefined" && Array.isArray(state.cortes)) ? state.cortes : [];
     const q = String(busq || "").toLowerCase();
+    const tLow = String(tipo || "").toLowerCase();
+    const fpLow = String(fp || "").toLowerCase();
+    const diaObj = String(fechaDia || "").trim();
     return raw
       .filter((c) => String(c.tipo_registro || "").toUpperCase() === "MOVIMIENTO")
       .filter((c) => sid === 0 || Number(c.sucursal_id) === sid)
       .filter((c) => !/^Cobro\s+(Venta\s+)?(Ticket|Nota\s+de\s+Venta|Factura|Remisi[oó]n)\s+#\d+/i.test(String(c.concepto || "")))
+      .filter((c) => !diaObj || extractDateISO(c.fecha) === diaObj)
+      .filter((c) => !tLow || tLow === "todos" || String(c.subtipo || "").toLowerCase().includes(tLow.replace(/s$/, "")))
+      .filter((c) => !fpLow || fpLow === "todas" || fpLow === "efectivo")
       .filter((c) => !q || `${c.folio || ""} ${c.fecha || ""} ${c.usuario || ""} ${c.concepto || ""}`.toLowerCase().includes(q))
       .map((c) => {
         const sub = String(c.subtipo || "Entrada");
@@ -323,7 +415,7 @@
           origen: "Histórico previo",
           caja: "Caja 1",
           usuario: String(c.usuario || "ADMIN"),
-          fecha_iso: String(c.fecha || ""),
+          fecha_iso: extractDateISO(c.fecha) || String(c.fecha || ""),
           fecha_str: String(c.fecha || ""),
           concepto: String(c.concepto || ""),
           monto: sub.toLowerCase().includes("salida") ? -mAbs : mAbs,
@@ -335,9 +427,10 @@
   function renderCajaMovimientos() {
     const list = cajaState.movs || [];
     const balance = list.reduce((acc, m) => acc + Number(m.monto || 0), 0);
+    const fechaDia = String((el("caja-inp-fecha-mov") && el("caja-inp-fecha-mov").value) || todayLocalISO()).trim();
     const strip = el("caja-strip-movs");
     if (strip) {
-      strip.textContent = `Movimientos mostrados: ${list.length} · Balance neto: ${fmtMxn(balance, true)} MXN`;
+      strip.textContent = `📅 ${formatDateHuman(fechaDia)} · Movimientos del día: ${list.length} · Balance del día: ${fmtMxn(balance, true)} MXN`;
     }
 
     const tbody = el("tbody-caja-movs");
@@ -346,7 +439,7 @@
     if (!tbody) return;
 
     if (!list.length) {
-      tbody.innerHTML = `<tr><td colspan="10" class="empty-state">No se encontraron movimientos con los filtros seleccionados.</td></tr>`;
+      tbody.innerHTML = `<tr><td colspan="10" class="empty-state">Sin movimientos registrados el ${escTxt(formatDateHuman(fechaDia))}. Cambia la fecha arriba para consultar días anteriores.</td></tr>`;
       return;
     }
 
@@ -709,6 +802,39 @@
         clearTimeout(cajaState.busqTimerCortes);
         cajaState.busqTimerCortes = setTimeout(() => fetchCajaCortes(true), 320);
       });
+    }
+
+    const inpFechaM = el("caja-inp-fecha-mov");
+    if (inpFechaM) {
+      if (!inpFechaM.value) inpFechaM.value = todayLocalISO();
+      syncMovDatePills(inpFechaM.value);
+      inpFechaM.addEventListener("change", () => {
+        if (!inpFechaM.value) inpFechaM.value = todayLocalISO();
+        syncMovDatePills(inpFechaM.value);
+        fetchCajaMovimientos(true);
+      });
+    }
+    const btnDiaAnt = el("btn-caja-dia-ant");
+    if (btnDiaAnt) {
+      btnDiaAnt.addEventListener("click", () => {
+        const cur = (inpFechaM && inpFechaM.value) || todayLocalISO();
+        setMovDateAndReload(shiftDateISO(cur, -1));
+      });
+    }
+    const btnDiaSig = el("btn-caja-dia-sig");
+    if (btnDiaSig) {
+      btnDiaSig.addEventListener("click", () => {
+        const cur = (inpFechaM && inpFechaM.value) || todayLocalISO();
+        setMovDateAndReload(shiftDateISO(cur, 1));
+      });
+    }
+    const btnDiaHoy = el("btn-caja-dia-hoy");
+    if (btnDiaHoy) {
+      btnDiaHoy.addEventListener("click", () => setMovDateAndReload(todayLocalISO()));
+    }
+    const btnDiaAyer = el("btn-caja-dia-ayer");
+    if (btnDiaAyer) {
+      btnDiaAyer.addEventListener("click", () => setMovDateAndReload(shiftDateISO(todayLocalISO(), -1)));
     }
 
     const btnRefM = el("btn-caja-ref-movs");

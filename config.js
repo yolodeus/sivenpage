@@ -384,10 +384,13 @@ class SivenSupabaseClient {
       return Array.isArray(data) ? data : [];
     }
 
-    // Respaldo directo: pedir ÚNICAMENTE campos ciegos (sin existencia ni precios)
-    return this.request(
-      `inventario_sucursales?select=codigo_barras,clave_alterna,nombre,departamento,categoria,localizacion,unidad_venta,es_granel&sucursal_id=eq.${emp.sucursal_id}&eliminado=eq.false&es_servicio=eq.false&order=nombre.asc&limit=5000`,
-      { method: "GET", forceAnon: true }
+    // Respaldo directo paginado (supera el tope de 1,000 filas de PostgREST): campos ciegos únicamente
+    return this.selectAll(
+      "inventario_sucursales",
+      `select=codigo_barras,clave_alterna,nombre,departamento,categoria,localizacion,unidad_venta,es_granel&sucursal_id=eq.${emp.sucursal_id}&eliminado=eq.false&es_servicio=eq.false&order=nombre.asc,id.asc`,
+      20000,
+      1000,
+      true
     );
   }
 
@@ -416,10 +419,13 @@ class SivenSupabaseClient {
       return data;
     }
 
-    // Respaldo directo (sin RPC): calcula diferencias de forma oculta y guarda en giros_datos_nube
-    const invRows = await this.request(
-      `inventario_sucursales?select=codigo_barras,nombre,localizacion,existencia,precio_compra,precio_venta&sucursal_id=eq.${emp.sucursal_id}&eliminado=eq.false&limit=5000`,
-      { method: "GET", forceAnon: true }
+    // Respaldo directo paginado (sin RPC): calcula diferencias de forma oculta y guarda en giros_datos_nube
+    const invRows = await this.selectAll(
+      "inventario_sucursales",
+      `select=codigo_barras,nombre,localizacion,existencia,precio_compra,precio_venta&sucursal_id=eq.${emp.sucursal_id}&eliminado=eq.false&order=id.asc`,
+      20000,
+      1000,
+      true
     );
     const invMap = {};
     for (const r of invRows || []) {
@@ -833,6 +839,25 @@ class SivenSupabaseClient {
 
   select(table, query = "select=*") {
     return this.request(`${table}?${query}`, { method: "GET" });
+  }
+
+  async selectAll(table, query = "select=*", maxRows = 15000, pageSize = 1000, forceAnon = false) {
+    const cleanQ = String(query || "select=*")
+      .split("&")
+      .filter((p) => p && !/^limit=/i.test(p) && !/^offset=/i.test(p))
+      .join("&");
+    const step = Math.max(100, Math.min(Number(pageSize) || 1000, 1000));
+    const cap = Math.max(step, Number(maxRows) || 15000);
+    const out = [];
+    for (let offset = 0; offset < cap; offset += step) {
+      const lim = Math.min(step, cap - offset);
+      const qPag = `${cleanQ}${cleanQ ? "&" : ""}limit=${lim}&offset=${offset}`;
+      const chunk = await this.request(`${table}?${qPag}`, { method: "GET", forceAnon: Boolean(forceAnon) });
+      if (!Array.isArray(chunk) || !chunk.length) break;
+      for (const row of chunk) out.push(row);
+      if (chunk.length < lim) break;
+    }
+    return out;
   }
 
   async selectWithCount(table, query = "select=*", retried = false) {

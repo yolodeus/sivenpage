@@ -35,6 +35,8 @@ const state = {
   authMode: "auth",
   activeTab: "resumen",
   selectedSucursalId: 0,
+  reqSeqVentas: 0,
+  reqSeqAll: 0,
   sucursales: [],
   ventas: [],
   cortes: [],
@@ -962,18 +964,77 @@ async function safeSelect(table, query) {
   }
 }
 
+async function safeSelectAll(table, query, maxRows = 15000) {
+  try {
+    if (window.sivenClient && typeof window.sivenClient.selectAll === "function") {
+      const res = await window.sivenClient.selectAll(table, query, maxRows, 1000, false);
+      return Array.isArray(res) ? res : [];
+    }
+    return safeSelect(table, query);
+  } catch (_e) {
+    return [];
+  }
+}
+
+function nextDayISO(isoDate) {
+  const m = String(isoDate || "").trim().match(/^(\d{4})-(\d{2})-(\d{2})$/);
+  if (!m) return "";
+  const dt = new Date(Number(m[1]), Number(m[2]) - 1, Number(m[3]) + 1);
+  return `${dt.getFullYear()}-${String(dt.getMonth() + 1).padStart(2, "0")}-${String(dt.getDate()).padStart(2, "0")}`;
+}
+
+function buildVentasPeriodoQuery(sid) {
+  const sucFilter = sid > 0 ? `&sucursal_id=eq.${sid}` : "";
+  const fIni = ($("inp-fecha-ini") && $("inp-fecha-ini").value || "").trim();
+  const fFin = ($("inp-fecha-fin") && $("inp-fecha-fin").value || "").trim();
+  const fFinNext = nextDayISO(fFin);
+  const dIniParam = fIni ? `&fecha=gte.${encodeURIComponent(fIni)}` : "";
+  const dFinParam = fFinNext
+    ? `&fecha=lt.${encodeURIComponent(fFinNext)}`
+    : (fFin ? `&fecha=lte.${encodeURIComponent(fFin + " 23:59:59")}` : "");
+  return `select=*&order=id.desc${sucFilter}${dIniParam}${dFinParam}`;
+}
+
+async function refreshVentasPeriodo() {
+  if (!window.sivenClient || !window.sivenClient.url) {
+    renderEverything();
+    return;
+  }
+  const sid = Number(($("sel-sucursal") && $("sel-sucursal").value) || state.selectedSucursalId || 0);
+  state.selectedSucursalId = sid;
+  const seqV = ++state.reqSeqVentas;
+  const statusEl = $("lbl-sync-status");
+  if (statusEl) statusEl.textContent = "⏳ Cargando ventas del periodo...";
+  try {
+    const ventas = await safeSelectAll("ventas_sucursales", buildVentasPeriodoQuery(sid), 15000);
+    if (seqV !== state.reqSeqVentas) return;
+    state.ventas = Array.isArray(ventas) ? ventas : [];
+    renderKpisAndRanking();
+    renderResumenDetalle();
+    if (statusEl) {
+      statusEl.textContent = `🟢 En línea · ${state.ventas.length} ticket(s) en periodo · ${new Date().toLocaleTimeString("es-MX")}`;
+    }
+  } catch (err) {
+    if (seqV !== state.reqSeqVentas) return;
+    if (statusEl) statusEl.textContent = `⚠ Error: ${err.message}`;
+    renderEverything();
+  }
+}
+
 async function refreshAllData() {
   const statusEl = $("lbl-sync-status");
   statusEl.textContent = "⏳ Sincronizando con Supabase...";
 
   const sid = Number($("sel-sucursal").value || 0);
   state.selectedSucursalId = sid;
+  const seqAll = ++state.reqSeqAll;
+  const seqV = ++state.reqSeqVentas;
   const sucFilter = sid > 0 ? `&sucursal_id=eq.${sid}` : "";
 
   try {
     const [sucs, ventas, cortes, cli, emps, trasps, waConvs, conteosRaw] = await Promise.all([
-      window.sivenClient.select("sucursales", "select=*&order=id.asc"),
-      safeSelect("ventas_sucursales", `select=*&order=id.desc&limit=1500${sucFilter}`),
+      window.sivenClient.select("sucursales", "select=id,nombre,direccion,tipo_pagina,es_matriz,activa&order=id.asc"),
+      safeSelectAll("ventas_sucursales", buildVentasPeriodoQuery(sid), 15000),
       safeSelect("cortes_movimientos_sucursales", `select=*&order=id.desc&limit=400${sucFilter}`),
       safeSelect("clientes_sucursales", `select=*&eliminado=eq.false&order=nombre.asc&limit=1000${sucFilter}`),
       safeSelect("usuarios_sucursales", `select=*&eliminado=eq.false&order=sucursal_id.asc,usuario.asc${sucFilter}`),
@@ -982,6 +1043,7 @@ async function refreshAllData() {
       safeSelect("giros_datos_nube", `select=*&giro=eq.COMPRAS_AUDITORIA&tipo_registro=eq.AUDITORIA&eliminado=eq.false&order=id.desc&limit=200${sucFilter}`)
     ]);
 
+    if (seqAll !== state.reqSeqAll) return;
     state.sucursales = Array.isArray(sucs) ? sucs : [];
     if (state.sucursales.length) {
       const sucSelObj = sid > 0 ? state.sucursales.find((s) => Number(s.id) === sid) : null;
@@ -1001,7 +1063,9 @@ async function refreshAllData() {
       }
       if (changedMeta) window.sivenClient.saveToStorage();
     }
-    state.ventas = ventas;
+    if (seqV === state.reqSeqVentas) {
+      state.ventas = ventas;
+    }
     state.cortes = cortes;
     state.clientes = cli;
     state.empleados = emps;
@@ -1038,12 +1102,14 @@ async function refreshAllData() {
       fetchInventarioKpiSummary()
     );
     if (extraPromises.length) await Promise.all(extraPromises);
+    if (seqAll !== state.reqSeqAll) return;
 
     renderEverything();
     if (window.sivenCajaHistorial) window.sivenCajaHistorial.refreshActive();
     await fetchActiveCountOnly(false);
     statusEl.textContent = `🟢 En línea · Actualizado ${new Date().toLocaleTimeString("es-MX")} · ${state.sucursales.length} sucursal(es)`;
   } catch (err) {
+    if (seqAll !== state.reqSeqAll) return;
     statusEl.textContent = `⚠ Error: ${err.message}`;
     toast(`Error al consultar Supabase: ${err.message}`);
   }
@@ -1292,7 +1358,15 @@ function renderResumenDetalle() {
       )
       .join("");
   } else {
-    const lista = state.cortes.slice(0, 120);
+    const lista = state.cortes
+      .filter((c) => {
+        const fol = String(c.folio || "");
+        const conc = String(c.concepto || "");
+        if (fol.includes("MOV-VTA-")) return false;
+        if (/^Cobro\s+(Venta\s+)?(Ticket|Nota\s+de\s+Venta|Factura|Remisi[oó]n)\s+#\d+/i.test(conc)) return false;
+        return true;
+      })
+      .slice(0, 120);
     thead.innerHTML = `<tr><th>Sucursal</th><th>Folio</th><th>Tipo</th><th>Fecha</th><th>Usuario</th><th>Concepto</th><th class="num">Monto</th></tr>`;
     if (!lista.length) {
       tbody.innerHTML = `<tr><td colspan="7" class="empty-state">Sin cortes ni movimientos de caja en nube.</td></tr>`;
@@ -4669,7 +4743,7 @@ function setPeriodDays(days, triggerFetch = true) {
   $("inp-fecha-fin").value = fmt(fin);
 
   document.querySelectorAll(".pill-btn").forEach((b) => b.classList.toggle("active", Number(b.dataset.days) === days));
-  if (triggerFetch) renderEverything();
+  if (triggerFetch) refreshVentasPeriodo();
 }
 
 // ==================== QR DE ACTIVACIÓN ÚNICO PARA ESTE NEGOCIO ====================
@@ -4885,8 +4959,8 @@ function bindEvents() {
   $("btn-refresh-top").addEventListener("click", refreshAllData);
   $("btn-export-csv").addEventListener("click", exportActiveTabCsv);
   $("sel-sucursal").addEventListener("change", refreshAllData);
-  $("inp-fecha-ini").addEventListener("change", renderEverything);
-  $("inp-fecha-fin").addEventListener("change", renderEverything);
+  $("inp-fecha-ini").addEventListener("change", refreshVentasPeriodo);
+  $("inp-fecha-fin").addEventListener("change", refreshVentasPeriodo);
 
   document.querySelectorAll(".pill-btn").forEach((b) => {
     b.addEventListener("click", () => setPeriodDays(Number(b.dataset.days), true));
